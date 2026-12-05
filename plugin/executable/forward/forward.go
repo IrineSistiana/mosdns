@@ -20,6 +20,7 @@
 package fastforward
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -29,7 +30,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/coremain"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/IrineSistiana/mosdns/v5/pkg/query_context"
 	"github.com/IrineSistiana/mosdns/v5/pkg/upstream"
 	"github.com/IrineSistiana/mosdns/v5/pkg/utils"
@@ -239,11 +239,10 @@ func (f *Forward) exchange(ctx context.Context, qCtx *query_context.Context, us 
 		return nil, errors.New("no upstream to exchange")
 	}
 
-	queryPayload, err := pool.PackBuffer(qCtx.Q())
+	queryPayload, err := qCtx.Q().Pack()
 	if err != nil {
 		return nil, err
 	}
-	defer pool.ReleaseBuf(queryPayload)
 
 	concurrent := f.args.Concurrent
 	if concurrent <= 0 {
@@ -265,15 +264,14 @@ func (f *Forward) exchange(ctx context.Context, qCtx *query_context.Context, us 
 	r := rand.IntN(len(us))
 	for i := 0; i < concurrent; i++ {
 		u := us[(r+i)%len(us)]
-		qc := copyPayload(queryPayload)
+		qc := bytes.Clone(queryPayload)
 		go func(uqid uint32, question dns.Question) {
-			defer pool.ReleaseBuf(qc)
 			// Give each upstream a fixed timeout to finish the query.
 			upstreamCtx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 			defer cancel()
 
 			var r *dns.Msg
-			respPayload, err := u.ExchangeContext(upstreamCtx, *qc)
+			respPayload, err := u.ExchangeContext(upstreamCtx, qc)
 			if err != nil {
 				f.logger.Warn(
 					"upstream error",
@@ -286,8 +284,7 @@ func (f *Forward) exchange(ctx context.Context, qCtx *query_context.Context, us 
 				)
 			} else {
 				r = new(dns.Msg)
-				err = r.Unpack(*respPayload)
-				pool.ReleaseBuf(respPayload)
+				err = r.Unpack(respPayload)
 				if err != nil {
 					r = nil
 				}

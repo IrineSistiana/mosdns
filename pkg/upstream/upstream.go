@@ -34,7 +34,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/mlog"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/IrineSistiana/mosdns/v5/pkg/upstream/bootstrap"
 	"github.com/IrineSistiana/mosdns/v5/pkg/upstream/doh"
 	"github.com/IrineSistiana/mosdns/v5/pkg/upstream/transport"
@@ -61,7 +60,7 @@ type Upstream interface {
 	// response. It MUST NOT keep or modify m.
 	// m MUST be a valid dns msg frame. It MUST be at least 12 bytes
 	// (contain a valid dns header).
-	ExchangeContext(ctx context.Context, m []byte) (*[]byte, error)
+	ExchangeContext(ctx context.Context, m []byte) ([]byte, error)
 
 	io.Closer
 }
@@ -558,13 +557,12 @@ type udpWithFallback struct {
 	t *transport.ReuseConnTransport
 }
 
-func (u *udpWithFallback) ExchangeContext(ctx context.Context, q []byte) (*[]byte, error) {
+func (u *udpWithFallback) ExchangeContext(ctx context.Context, q []byte) ([]byte, error) {
 	r, err := u.u.ExchangeContext(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	if msgTruncated(*r) {
-		pool.ReleaseBuf(r)
+	if msgTruncated(r) {
 		return u.t.ExchangeContext(ctx, q)
 	}
 	return r, nil
@@ -581,7 +579,7 @@ type dohWithClose struct {
 	closer io.Closer // maybe nil
 }
 
-func (u *dohWithClose) ExchangeContext(ctx context.Context, m []byte) (*[]byte, error) {
+func (u *dohWithClose) ExchangeContext(ctx context.Context, m []byte) ([]byte, error) {
 	return u.u.ExchangeContext(ctx, m)
 }
 

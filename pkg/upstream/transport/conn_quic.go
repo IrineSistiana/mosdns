@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/quic-go/quic-go"
 )
 
@@ -56,7 +55,7 @@ type quicReservedExchanger struct {
 
 var _ ReservedExchanger = (*quicReservedExchanger)(nil)
 
-func (ote *quicReservedExchanger) ExchangeReserved(ctx context.Context, q []byte) (resp *[]byte, err error) {
+func (ote *quicReservedExchanger) ExchangeReserved(ctx context.Context, q []byte) (resp []byte, err error) {
 	stream := ote.stream
 
 	payload, err := copyMsgWithLenHdr(q)
@@ -76,7 +75,7 @@ func (ote *quicReservedExchanger) ExchangeReserved(ctx context.Context, q []byte
 
 	stream.SetDeadline(time.Now().Add(quicQueryTimeout))
 	_, err = stream.Write(*payload)
-	pool.ReleaseBuf(payload)
+	putWriteBuf(payload)
 	if err != nil {
 		stream.CancelRead(_DOQ_REQUEST_CANCELLED)
 		stream.CancelWrite(_DOQ_REQUEST_CANCELLED)
@@ -92,7 +91,7 @@ func (ote *quicReservedExchanger) ExchangeReserved(ctx context.Context, q []byte
 	stream.Close()
 
 	type res struct {
-		resp *[]byte
+		resp []byte
 		err  error
 	}
 	rc := make(chan res, 1)
@@ -109,7 +108,7 @@ func (ote *quicReservedExchanger) ExchangeReserved(ctx context.Context, q []byte
 		resp := r.resp
 		err := r.err
 		if resp != nil {
-			binary.BigEndian.PutUint16((*resp), orgQid)
+			binary.BigEndian.PutUint16(resp, orgQid)
 		}
 		stream.CancelRead(_DOQ_NO_ERROR)
 		return resp, err

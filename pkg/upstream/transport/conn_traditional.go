@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 )
 
 var (
@@ -55,7 +54,7 @@ type TraditionalDnsConn struct {
 	queueMu       sync.RWMutex
 	reservedQuery int
 	nextQid       uint16
-	queue         map[uint32]chan *[]byte // uint32 has fast path
+	queue         map[uint32]chan []byte // uint32 has fast path
 
 	// waitingResp indicates connection is waiting a reply from the peer.
 	// It can identify c is dead or buggy in some circumstances. e.g. Network is dropped
@@ -82,7 +81,7 @@ func NewDnsConn(opt TraditionalDnsConnOpts, conn NetConn) *TraditionalDnsConn {
 		c:           conn,
 		isTcp:       opt.WithLengthHeader,
 		closeNotify: make(chan struct{}),
-		queue:       make(map[uint32]chan *[]byte),
+		queue:       make(map[uint32]chan []byte),
 	}
 	setDefaultGZ(&dc.idleTimeout, opt.IdleTimeout, defaultIdleTimeout)
 	setDefaultGZ(&dc.maxCq, opt.MaxConcurrentQuery, defaultTdcMaxConcurrentQuery)
@@ -92,7 +91,7 @@ func NewDnsConn(opt TraditionalDnsConnOpts, conn NetConn) *TraditionalDnsConn {
 }
 
 // exchange sends q out and waits for its reply.
-func (dc *TraditionalDnsConn) exchange(ctx context.Context, q []byte) (*[]byte, error) {
+func (dc *TraditionalDnsConn) exchange(ctx context.Context, q []byte) ([]byte, error) {
 	select {
 	case <-dc.closeNotify:
 		return nil, ErrTDCClosed
@@ -144,7 +143,7 @@ wait:
 		goto wait
 	case r := <-respChan:
 		orgId := binary.BigEndian.Uint16(q)
-		binary.BigEndian.PutUint16(*r, orgId)
+		binary.BigEndian.PutUint16(r, orgId)
 		return r, nil
 	case <-dc.closeNotify:
 		return nil, dc.closeErr
@@ -164,12 +163,12 @@ func (dc *TraditionalDnsConn) writeQuery(q []byte, assignedQid uint16) error {
 		payload = copyMsg(q)
 		binary.BigEndian.PutUint16(*payload, assignedQid)
 	}
+	defer putWriteBuf(payload)
 	_, err := dc.c.Write(*payload)
-	pool.ReleaseBuf(payload)
 	return err
 }
 
-func (dc *TraditionalDnsConn) readResp() (payload *[]byte, err error) {
+func (dc *TraditionalDnsConn) readResp() (payload []byte, err error) {
 	if dc.isTcp {
 		return dnsutils.ReadRawMsgFromTCP(dc.c)
 	}
@@ -188,16 +187,13 @@ func (dc *TraditionalDnsConn) readLoop() {
 		}
 		dc.waitingResp.Store(false)
 
-		rid := binary.BigEndian.Uint16(*r)
+		rid := binary.BigEndian.Uint16(r)
 		resChan := dc.getQueueC(rid)
 		if resChan != nil {
 			select {
 			case resChan <- r: // resChan has buffer
 			default:
-				pool.ReleaseBuf(r)
 			}
-		} else {
-			pool.ReleaseBuf(r)
 		}
 	}
 }
@@ -228,7 +224,7 @@ func (dc *TraditionalDnsConn) CloseWithErr(err error) {
 	})
 }
 
-func (dc *TraditionalDnsConn) getQueueC(qid uint16) chan<- *[]byte {
+func (dc *TraditionalDnsConn) getQueueC(qid uint16) chan<- []byte {
 	dc.queueMu.RLock()
 	defer dc.queueMu.RUnlock()
 	return dc.queue[uint32(qid)]
@@ -243,8 +239,8 @@ func (dc *TraditionalDnsConn) queueLen() int {
 // addQueueC assigns a qid and add it to the queue.
 // It returns a nil c if queue has too many queries.
 // Caller must call deleteQueueC to release the qid in queue.
-func (dc *TraditionalDnsConn) addQueueC() (qid uint16, c chan *[]byte) {
-	c = make(chan *[]byte)
+func (dc *TraditionalDnsConn) addQueueC() (qid uint16, c chan []byte) {
+	c = make(chan []byte)
 	dc.queueMu.Lock()
 	for i := 0; i < 100; i++ {
 		qid = dc.nextQid
@@ -286,7 +282,7 @@ type tdcOneTimeExchanger TraditionalDnsConn
 
 var _ ReservedExchanger = (*tdcOneTimeExchanger)(nil)
 
-func (ote *tdcOneTimeExchanger) ExchangeReserved(ctx context.Context, q []byte) (resp *[]byte, err error) {
+func (ote *tdcOneTimeExchanger) ExchangeReserved(ctx context.Context, q []byte) (resp []byte, err error) {
 	defer ote.WithdrawReserved()
 	return (*TraditionalDnsConn)(ote).exchange(ctx, q)
 }

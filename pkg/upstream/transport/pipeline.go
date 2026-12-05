@@ -70,7 +70,7 @@ func NewPipelineTransport(opt PipelineOpts) *PipelineTransport {
 	return t
 }
 
-func (t *PipelineTransport) ExchangeContext(ctx context.Context, m []byte) (*[]byte, error) {
+func (t *PipelineTransport) ExchangeContext(ctx context.Context, m []byte) ([]byte, error) {
 	const maxRetry = 2
 	retry := 0
 	for {

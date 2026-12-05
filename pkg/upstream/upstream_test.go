@@ -189,7 +189,7 @@ func testUpstream(u Upstream) error {
 			}
 
 			resp := new(dns.Msg)
-			err = resp.Unpack(*r)
+			err = resp.Unpack(r)
 			if err != nil {
 				logErr(err)
 				return

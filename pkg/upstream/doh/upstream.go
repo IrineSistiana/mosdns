@@ -20,6 +20,7 @@
 package doh
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -30,7 +31,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/IrineSistiana/mosdns/v5/pkg/utils"
 	"github.com/miekg/dns"
 	"go.uber.org/zap"
@@ -70,15 +70,8 @@ func NewUpstream(endPoint string, rt http.RoundTripper, logger *zap.Logger) (*Up
 	}, nil
 }
 
-var (
-	bufPool4k = pool.NewBytesBufPool(4096)
-)
-
-func (u *Upstream) ExchangeContext(ctx context.Context, q []byte) (*[]byte, error) {
-	bp := pool.GetBuf(len(q))
-	defer pool.ReleaseBuf(bp)
-	wire := *bp
-	copy(wire, q)
+func (u *Upstream) ExchangeContext(ctx context.Context, q []byte) ([]byte, error) {
+	wire := bytes.Clone(q)
 
 	// In order to maximize HTTP cache friendliness, DoH clients using media
 	// formats that include the ID field from the DNS message header, such
@@ -99,7 +92,7 @@ func (u *Upstream) ExchangeContext(ctx context.Context, q []byte) (*[]byte, erro
 	base64.RawURLEncoding.Encode(queryBuf[p:], wire)
 
 	type res struct {
-		r   *[]byte
+		r   []byte
 		err error
 	}
 
@@ -125,13 +118,13 @@ func (u *Upstream) ExchangeContext(ctx context.Context, q []byte) (*[]byte, erro
 		r := res.r
 		err := res.err
 		if r != nil {
-			binary.BigEndian.PutUint16(*r, binary.BigEndian.Uint16(q))
+			binary.BigEndian.PutUint16(r, binary.BigEndian.Uint16(q))
 		}
 		return r, err
 	}
 }
 
-func (u *Upstream) exchange(ctx context.Context, dnsQuery string) (*[]byte, error) {
+func (u *Upstream) exchange(ctx context.Context, dnsQuery string) ([]byte, error) {
 	req := u.reqTemplate.WithContext(ctx)
 	req.URL = new(urlpkg.URL)
 	*req.URL = *u.urlTemplate
@@ -151,16 +144,12 @@ func (u *Upstream) exchange(ctx context.Context, dnsQuery string) (*[]byte, erro
 		return nil, fmt.Errorf("bad http status codes %d", resp.StatusCode)
 	}
 
-	bb := bufPool4k.Get()
-	defer bufPool4k.Release(bb)
-	_, err = bb.ReadFrom(io.LimitReader(resp.Body, dns.MaxMsgSize))
+	bb, err := io.ReadAll(io.LimitReader(resp.Body, dns.MaxMsgSize))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read http body: %w", err)
 	}
-	if bb.Len() < dnsutils.DnsHeaderLen {
+	if len(bb) < dnsutils.DnsHeaderLen {
 		return nil, dnsutils.ErrPayloadTooSmall
 	}
-	payload := pool.GetBuf(bb.Len())
-	copy(*payload, bb.Bytes())
-	return payload, nil
+	return bb, nil
 }

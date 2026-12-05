@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/miekg/dns"
 )
 
@@ -40,26 +39,22 @@ var (
 // ReadRawMsgFromTCP reads msg from c in RFC 1035 format (msg is prefixed
 // with a two byte length field).
 // n represents how many bytes are read from c.
-// The returned the *[]byte should be released by pool.ReleaseBuf.
-func ReadRawMsgFromTCP(c io.Reader) (*[]byte, error) {
-	h := pool.GetBuf(2)
-	defer pool.ReleaseBuf(h)
-	_, err := io.ReadFull(c, *h)
-
+func ReadRawMsgFromTCP(c io.Reader) ([]byte, error) {
+	var h [2]byte
+	_, err := io.ReadFull(c, h[:])
 	if err != nil {
 		return nil, err
 	}
 
 	// dns length
-	length := binary.BigEndian.Uint16(*h)
+	length := binary.BigEndian.Uint16(h[:])
 	if length <= DnsHeaderLen {
 		return nil, ErrPayloadTooSmall
 	}
 
-	b := pool.GetBuf(int(length))
-	_, err = io.ReadFull(c, *b)
+	b := make([]byte, length)
+	_, err = io.ReadFull(c, b)
 	if err != nil {
-		pool.ReleaseBuf(b)
 		return nil, err
 	}
 	return b, nil
@@ -73,21 +68,38 @@ func ReadMsgFromTCP(c io.Reader) (*dns.Msg, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	defer pool.ReleaseBuf(b)
 
-	m, err := unpackMsgWithDetailedErr(*b)
-	return m, len(*b) + 2, err
+	m, err := unpackMsgWithDetailedErr(b)
+	return m, len(b) + 2, err
+}
+
+// PackTCPMsg packs m to wire format and prefixes it with a two byte length
+// field, as required by RFC 1035 over stream transports.
+func PackTCPMsg(m *dns.Msg) ([]byte, error) {
+	wire, err := m.Pack()
+	if err != nil {
+		return nil, err
+	}
+
+	l := len(wire)
+	if l > dns.MaxMsgSize {
+		return nil, fmt.Errorf("dns payload size %d is too large", l)
+	}
+
+	b := make([]byte, 2+l)
+	binary.BigEndian.PutUint16(b, uint16(l))
+	copy(b[2:], wire)
+	return b, nil
 }
 
 // WriteMsgToTCP packs and writes m to c in RFC 1035 format.
 // n represents how many bytes are written to c.
 func WriteMsgToTCP(c io.Writer, m *dns.Msg) (n int, err error) {
-	buf, err := pool.PackTCPBuffer(m)
+	buf, err := PackTCPMsg(m)
 	if err != nil {
 		return 0, err
 	}
-	defer pool.ReleaseBuf(buf)
-	return c.Write(*buf)
+	return c.Write(buf)
 }
 
 // WriteRawMsgToTCP See WriteMsgToTCP
@@ -96,21 +108,18 @@ func WriteRawMsgToTCP(c io.Writer, b []byte) (n int, err error) {
 		return 0, fmt.Errorf("payload length %d is greater than dns max msg size", len(b))
 	}
 
-	buf := pool.GetBuf(len(b) + 2)
-	defer pool.ReleaseBuf(buf)
-
-	binary.BigEndian.PutUint16((*buf)[:2], uint16(len(b)))
-	copy((*buf)[2:], b)
-	return c.Write((*buf))
+	buf := make([]byte, 2+len(b))
+	binary.BigEndian.PutUint16(buf[:2], uint16(len(b)))
+	copy(buf[2:], b)
+	return c.Write(buf)
 }
 
 func WriteMsgToUDP(c io.Writer, m *dns.Msg) (int, error) {
-	b, err := pool.PackBuffer(m)
+	b, err := m.Pack()
 	if err != nil {
 		return 0, err
 	}
-	defer pool.ReleaseBuf(b)
-	return c.Write(*b)
+	return c.Write(b)
 }
 
 func ReadMsgFromUDP(c io.Reader, bufSize int) (*dns.Msg, int, error) {
@@ -118,14 +127,13 @@ func ReadMsgFromUDP(c io.Reader, bufSize int) (*dns.Msg, int, error) {
 		bufSize = dns.MinMsgSize
 	}
 
-	b := pool.GetBuf(bufSize)
-	defer pool.ReleaseBuf(b)
-	n, err := c.Read(*b)
+	b := make([]byte, bufSize)
+	n, err := c.Read(b)
 	if err != nil {
 		return nil, n, err
 	}
 
-	m, err := unpackMsgWithDetailedErr((*b)[:n])
+	m, err := unpackMsgWithDetailedErr(b[:n])
 	return m, n, err
 }
 

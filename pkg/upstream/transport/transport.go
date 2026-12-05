@@ -51,8 +51,8 @@ type ReservedExchanger interface {
 	// ExchangeReserved sends q to the server and returns it's response.
 	// ExchangeReserved MUST not modify nor keep the q.
 	// q MUST be a valid dns message.
-	// resp (if no err) should be released by ReleaseResp().
-	ExchangeReserved(ctx context.Context, q []byte) (resp *[]byte, err error)
+	// The returned resp is owned by the caller and may be modified freely.
+	ExchangeReserved(ctx context.Context, q []byte) (resp []byte, err error)
 
 	// WithdrawReserved aborts the query.
 	WithdrawReserved()

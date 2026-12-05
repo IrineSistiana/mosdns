@@ -132,7 +132,7 @@ type lazyDnsConnEarlyReservedExchanger lazyDnsConn
 
 var _ ReservedExchanger = (*lazyDnsConnEarlyReservedExchanger)(nil)
 
-func (ote *lazyDnsConnEarlyReservedExchanger) ExchangeReserved(ctx context.Context, q []byte) (resp *[]byte, err error) {
+func (ote *lazyDnsConnEarlyReservedExchanger) ExchangeReserved(ctx context.Context, q []byte) (resp []byte, err error) {
 	defer func() {
 		ote.mu.Lock()
 		ote.reservedQuery--

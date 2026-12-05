@@ -49,7 +49,7 @@ type dummyEchoDnsConn struct {
 	reserved int
 }
 
-func (dc *dummyEchoDnsConn) ExchangeReserved(ctx context.Context, q []byte) (*[]byte, error) {
+func (dc *dummyEchoDnsConn) ExchangeReserved(ctx context.Context, q []byte) ([]byte, error) {
 	defer dc.WithdrawReserved()
 
 	if dc.opt.waitingExchangeCall.Add(1) == int32(dc.opt.wantConcurrentExchangeCall) {
@@ -64,7 +64,7 @@ func (dc *dummyEchoDnsConn) ExchangeReserved(ctx context.Context, q []byte) (*[]
 		if dc.opt.exchangeErr != nil {
 			return nil, dc.opt.exchangeErr
 		}
-		return copyMsg(q), nil
+		return append([]byte(nil), q...), nil
 	}
 }
 

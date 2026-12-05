@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"go.uber.org/zap"
 )
 
@@ -85,7 +84,7 @@ func NewReuseConnTransport(opt ReuseConnOpts) *ReuseConnTransport {
 	return t
 }
 
-func (t *ReuseConnTransport) ExchangeContext(ctx context.Context, m []byte) (*[]byte, error) {
+func (t *ReuseConnTransport) ExchangeContext(ctx context.Context, m []byte) ([]byte, error) {
 	const maxRetry = 2
 
 	retry := 0
@@ -108,7 +107,8 @@ func (t *ReuseConnTransport) ExchangeContext(ctx context.Context, m []byte) (*[]
 			return nil, err
 		}
 
-		resp, err := c.exchange(ctx, queryPayload)
+		resp, err := c.exchange(ctx, *queryPayload)
+		putWriteBuf(queryPayload)
 		if err != nil {
 			if !isNewConn && retry <= maxRetry {
 				retry++
@@ -219,7 +219,7 @@ type reusableConn struct {
 	t *ReuseConnTransport
 
 	m           sync.Mutex
-	waitingResp chan *[]byte
+	waitingResp chan []byte
 
 	closeOnce   sync.Once
 	closeNotify chan struct{}
@@ -263,7 +263,6 @@ func (c *reusableConn) readLoop() {
 		c.m.Unlock()
 
 		if respChan == nil {
-			pool.ReleaseBuf(resp)
 			c.closeWithErr(errUnexpectedResp)
 			return
 		}
@@ -309,8 +308,8 @@ func (c *reusableConn) closeWithErrByTransport(err error) {
 	})
 }
 
-func (c *reusableConn) exchange(ctx context.Context, q *[]byte) (*[]byte, error) {
-	respChan := make(chan *[]byte, 1)
+func (c *reusableConn) exchange(ctx context.Context, q []byte) ([]byte, error) {
+	respChan := make(chan []byte, 1)
 	c.m.Lock()
 	if c.waitingResp != nil {
 		c.m.Unlock()
@@ -324,7 +323,7 @@ func (c *reusableConn) exchange(ctx context.Context, q *[]byte) (*[]byte, error)
 		waitRespTimeout = c.t.testWaitRespTimeout
 	}
 	c.c.SetDeadline(time.Now().Add(waitRespTimeout))
-	_, err := c.c.Write(*q)
+	_, err := c.c.Write(q)
 	if err != nil {
 		c.closeWithErr(err)
 		return nil, err

@@ -31,7 +31,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 )
@@ -57,7 +56,6 @@ func newDummyEchoNetConn(rErrProb float64, rLatency time.Duration, wErrProb floa
 			m, readErr := dnsutils.ReadRawMsgFromTCP(c2)
 			if m != nil {
 				go func() {
-					defer pool.ReleaseBuf(m)
 					if rLatency > 0 {
 						t := time.NewTimer(rLatency)
 						defer t.Stop()
@@ -69,7 +67,7 @@ func newDummyEchoNetConn(rErrProb float64, rLatency time.Duration, wErrProb floa
 					}
 					latency := time.Millisecond * time.Duration(rand.Intn(20))
 					time.Sleep(latency)
-					_, _ = dnsutils.WriteRawMsgToTCP(c2, *m)
+					_, _ = dnsutils.WriteRawMsgToTCP(c2, m)
 				}()
 			}
 			if readErr != nil {
@@ -197,7 +195,7 @@ func Test_dnsConn_exchange(t *testing.T) {
 
 			if tt.wantMsg {
 				r.NotNil(respPayload)
-				r.True(bytes.Equal(queryPayload, *respPayload))
+				r.True(bytes.Equal(queryPayload, respPayload))
 
 				// test idle timeout
 				time.Sleep(idleTimeout + time.Millisecond*20)
