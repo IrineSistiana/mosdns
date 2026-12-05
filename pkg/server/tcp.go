@@ -20,11 +20,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
@@ -34,13 +37,23 @@ import (
 const (
 	defaultTCPIdleTimeout = time.Second * 10
 	tcpFirstReadTimeout   = time.Second * 2
+	tcpFrameReadTimeout   = time.Second * 2
+	tcpHandlerTimeout     = time.Second * 30
+	tcpWriteTimeout       = time.Second * 10
 )
 
 type TCPServerOpts struct {
-	// Nil logger == nop
+	// Logger is used for response errors. A nil logger disables logging.
 	Logger *zap.Logger
 
-	// Default is defaultTCPIdleTimeout.
+	// IdleTimeout limits the time waiting for a new query when no requests
+	// are in flight. The default is 10 seconds. Waiting for the first byte
+	// of the first query is limited to the smaller of IdleTimeout and 2 seconds.
+	// Once any frame byte arrives, the rest must arrive within 2 seconds.
+	// Handlers have 30 seconds to return and response writes have 10 seconds;
+	// a handler or write timeout closes the connection. A handler timeout
+	// cancels its context with cause context.DeadlineExceeded. Handlers must
+	// honor context cancellation to release their resources promptly.
 	IdleTimeout time.Duration
 }
 
@@ -55,11 +68,6 @@ func ServeTCP(l net.Listener, h Handler, opts TCPServerOpts) error {
 	if idleTimeout <= 0 {
 		idleTimeout = defaultTCPIdleTimeout
 	}
-	firstReadTimeout := tcpFirstReadTimeout
-	if idleTimeout < firstReadTimeout {
-		firstReadTimeout = idleTimeout
-	}
-
 	listenerCtx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(errListenerCtxCanceled)
 	for {
@@ -68,49 +76,136 @@ func ServeTCP(l net.Listener, h Handler, opts TCPServerOpts) error {
 			return fmt.Errorf("unexpected listener err: %w", err)
 		}
 
-		// handle connection
 		tcpConnCtx, cancelConn := context.WithCancelCause(listenerCtx)
 		go func() {
-			defer c.Close()
 			defer cancelConn(errConnectionCtxCanceled)
+			serveTCPConn(tcpConnCtx, c, h, logger, idleTimeout)
+		}()
+	}
+}
 
-			firstRead := true
-			for {
-				if firstRead {
-					firstRead = false
-					c.SetReadDeadline(time.Now().Add(firstReadTimeout))
-				} else {
-					c.SetReadDeadline(time.Now().Add(idleTimeout))
+// tcpConnState protects the read deadline and the number of requests that
+// have not finished writing their responses. Only the reader changes waiting;
+// a completed response may arm the idle deadline while that reader is blocked.
+type tcpConnState struct {
+	conn        net.Conn
+	idleTimeout time.Duration
+	mu          sync.Mutex
+	waiting     bool
+	inFlight    int
+	writeMu     sync.Mutex
+}
+
+func (s *tcpConnState) waitForQuery(first bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.waiting = true
+	var deadline time.Time
+	if first {
+		timeout := min(tcpFirstReadTimeout, s.idleTimeout)
+		deadline = time.Now().Add(timeout)
+	} else if s.inFlight == 0 {
+		deadline = time.Now().Add(s.idleTimeout)
+	}
+	return s.conn.SetReadDeadline(deadline)
+}
+
+func (s *tcpConnState) startFrame() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.waiting = false
+	return s.conn.SetReadDeadline(time.Now().Add(tcpFrameReadTimeout))
+}
+
+func (s *tcpConnState) startRequest() {
+	s.mu.Lock()
+	s.inFlight++
+	s.mu.Unlock()
+}
+
+func (s *tcpConnState) finishRequest() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inFlight--
+	if s.inFlight == 0 && s.waiting {
+		if err := s.conn.SetReadDeadline(time.Now().Add(s.idleTimeout)); err != nil {
+			s.conn.Close()
+		}
+	}
+}
+
+func serveTCPConn(ctx context.Context, c net.Conn, h Handler, logger *zap.Logger, idleTimeout time.Duration) {
+	defer c.Close()
+	stopClose := context.AfterFunc(ctx, func() { c.Close() })
+	defer stopClose()
+	s := &tcpConnState{conn: c, idleTimeout: idleTimeout}
+	var clientAddr netip.Addr
+	if addr, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		clientAddr = addr.AddrPort().Addr()
+	}
+	first := true
+	for {
+		if err := s.waitForQuery(first); err != nil {
+			return
+		}
+		var prefix [1]byte
+		if _, err := io.ReadFull(c, prefix[:]); err != nil {
+			return
+		}
+		if err := s.startFrame(); err != nil {
+			return
+		}
+		first = false
+		req, _, err := dnsutils.ReadMsgFromTCP(io.MultiReader(bytes.NewReader(prefix[:]), c))
+		if err != nil {
+			return
+		}
+		var serverName string
+		if tlsConn, ok := c.(*tls.Conn); ok {
+			serverName = tlsConn.ConnectionState().ServerName
+		}
+		s.startRequest()
+		go func() {
+			defer s.finishRequest()
+			queryCtx, cancel := context.WithCancelCause(ctx)
+			// Synchronize the timer with handler completion so an expiry cannot
+			// close the connection after this response has already succeeded.
+			timeoutDone := make(chan struct{})
+			stopTimeout := time.AfterFunc(tcpHandlerTimeout, func() {
+				defer close(timeoutDone)
+				cancel(context.DeadlineExceeded)
+				c.Close()
+			})
+			resp := h.Handle(queryCtx, req, QueryMeta{ClientAddr: clientAddr, ServerName: serverName})
+			if !stopTimeout.Stop() {
+				<-timeoutDone
+			}
+			cancel(context.Canceled)
+			if resp == nil {
+				c.Close()
+				return
+			}
+			payload, err := dnsutils.PackTCPMsg(resp)
+			if err != nil {
+				logger.Warn("failed to pack response", zap.Stringer("client", c.RemoteAddr()), zap.Error(err))
+				return
+			}
+			s.writeMu.Lock()
+			defer s.writeMu.Unlock()
+			if ctx.Err() != nil {
+				return
+			}
+			err = c.SetWriteDeadline(time.Now().Add(tcpWriteTimeout))
+			if err == nil {
+				var n int
+				n, err = c.Write(payload)
+				if err == nil && n != len(payload) {
+					err = io.ErrShortWrite
 				}
-				req, _, err := dnsutils.ReadMsgFromTCP(c)
-				if err != nil {
-					return // read err, close the connection
-				}
-
-				// Try to get server name from tls conn.
-				var serverName string
-				if tlsConn, ok := c.(*tls.Conn); ok {
-					serverName = tlsConn.ConnectionState().ServerName
-				}
-
-				// handle query
-				go func() {
-					var clientAddr netip.Addr
-					ta, ok := c.RemoteAddr().(*net.TCPAddr)
-					if ok {
-						clientAddr = ta.AddrPort().Addr()
-					}
-					resp := h.Handle(tcpConnCtx, req, QueryMeta{ClientAddr: clientAddr, ServerName: serverName})
-					if resp == nil {
-						c.Close() // abort the connection
-						return
-					}
-
-					if _, err := dnsutils.WriteMsgToTCP(c, resp); err != nil {
-						logger.Warn("failed to write response", zap.Stringer("client", c.RemoteAddr()), zap.Error(err))
-						return
-					}
-				}()
+			}
+			if err != nil {
+				logger.Warn("failed to write response", zap.Stringer("client", c.RemoteAddr()), zap.Error(err))
+				c.Close()
 			}
 		}()
 	}

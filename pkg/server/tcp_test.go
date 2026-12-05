@@ -142,8 +142,8 @@ func TestServeTCP(t *testing.T) {
 				t.Fatalf("listener error: %v", err)
 			}
 			receive(t, first.ctx.Done())
-			if !errors.Is(context.Cause(first.ctx), errListenerCtxCanceled) {
-				t.Fatalf("context cause: %v", context.Cause(first.ctx))
+			if !errors.Is(context.Cause(first.ctx), context.Canceled) {
+				t.Fatalf("completed query context cause: %v", context.Cause(first.ctx))
 			}
 		})
 	}
@@ -191,8 +191,8 @@ func TestServeTCPNilResponseAndMalformedQuery(t *testing.T) {
 		t.Fatalf("handler received unexpected query: %v", got.q)
 	}
 	receive(t, got.ctx.Done())
-	if !errors.Is(context.Cause(got.ctx), errConnectionCtxCanceled) {
-		t.Fatalf("context cause: %v", context.Cause(got.ctx))
+	if !errors.Is(context.Cause(got.ctx), context.Canceled) {
+		t.Fatalf("completed query context cause: %v", context.Cause(got.ctx))
 	}
 	listener.Close()
 	if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
