@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/coremain"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/IrineSistiana/mosdns/v5/pkg/query_context"
 	"github.com/IrineSistiana/mosdns/v5/plugin/executable/sequence"
 )
@@ -64,8 +63,7 @@ type sleep struct {
 // Exec implements handler.Executable.
 func (s *sleep) Exec(ctx context.Context, qCtx *query_context.Context) error {
 	if s.d > 0 {
-		timer := pool.GetTimer(s.d)
-		defer pool.ReleaseTimer(timer)
+		timer := time.NewTimer(s.d)
 		select {
 		case <-timer.C:
 		case <-ctx.Done():

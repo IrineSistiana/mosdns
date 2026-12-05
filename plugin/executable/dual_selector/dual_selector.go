@@ -26,7 +26,6 @@ import (
 
 	"github.com/IrineSistiana/mosdns/v5/pkg/cache"
 	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/IrineSistiana/mosdns/v5/pkg/query_context"
 	"github.com/IrineSistiana/mosdns/v5/plugin/executable/sequence"
 	"github.com/miekg/dns"
@@ -146,8 +145,7 @@ func (s *Selector) Exec(ctx context.Context, qCtx *query_context.Context, next s
 		qCtx.SetResponse(r)
 		return nil
 	case err := <-doneChan: // The original query finished. Waiting for preferred type check.
-		waitTimeoutTimer := pool.GetTimer(referenceWaitTimeout)
-		defer pool.ReleaseTimer(waitTimeoutTimer)
+		waitTimeoutTimer := time.NewTimer(referenceWaitTimeout)
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)

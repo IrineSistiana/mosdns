@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/coremain"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/IrineSistiana/mosdns/v5/pkg/query_context"
 	"github.com/IrineSistiana/mosdns/v5/plugin/executable/sequence"
 	"github.com/miekg/dns"
@@ -136,8 +135,7 @@ func (f *fallback) doFallback(ctx context.Context, qCtx *query_context.Context) 
 	// Secondary goroutine.
 	qCtxS := qCtx.Copy()
 	go func() {
-		timer := pool.GetTimer(f.fastFallbackDuration)
-		defer pool.ReleaseTimer(timer)
+		timer := time.NewTimer(f.fastFallbackDuration)
 		if !f.alwaysStandby { // not always standby, wait here.
 			select {
 			case <-primDone: // primary is done, no need to exec this.

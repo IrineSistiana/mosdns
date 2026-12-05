@@ -18,7 +18,7 @@ Every source file carries a GPL-3.0 header — copy it into new files.
   - `config.go`: `Config{log, include, plugins, api}`. **Unknown config keys are fatal** (`ErrorUnused = true`).
   - `service.go`: `service install|uninstall|start|stop|restart|status` (kardianos/service).
 - `plugin/` — all plugins. Registered by blank imports in `plugin/enabled_plugins.go`; **a new plugin dir is dead code until it is added there**. `enabled_plugin_test.go` only runs `init()` funcs.
-- `pkg/` — shared libraries with no init-time registration: `query_context`, `server` (UDP/TCP/DoH/DoQ serving), `upstream` (+`transport`, `doh`, `bootstrap`), `server_handler`, `matcher/domain`, `matcher/netlist`, `cache`, `concurrent_lru`, `pool`, `dnsutils`, `utils`, `safe_close`, `zone_file`, `hosts`, `rate_limiter`, `nftset_utils`.
+- `pkg/` — shared libraries with no init-time registration: `query_context`, `server` (UDP/TCP/DoH/DoQ serving), `upstream` (+`transport`, `doh`, `bootstrap`), `server_handler`, `matcher/domain`, `matcher/netlist`, `cache`, `concurrent_lru`, `dnsutils`, `utils`, `safe_close`, `zone_file`, `hosts`, `rate_limiter`, `nftset_utils`.
 - `tools/` — extra cobra subcommands: `probe conn-reuse|idle-timeout|pipeline`, `config gen|conv`.
 - `scripts/` — Python helpers (`update_chn_ip_domain.py` needs `netaddr`+`requests`) and an OpenWrt procd init script.
 - `release.py` — cross-compiles all targets into `./release/`; CI release uses it on `v*` tags.
@@ -93,7 +93,7 @@ python3 release.py                               # cross-platform release build
 - **Config decoding is strict.** `utils.WeakDecode` sets `ErrorUnused: true`, so a mistyped YAML key fails plugin load. Viper config unmarshal is also `ErrorUnused: true`.
 - **EDNS0 is split out of `R()`.** `qCtx.R()` must never contain an OPT; use `QOpt()`, `ClientOpt()`, `RespOpt()`, `UpstreamOpt()`.
 - **`query_context.Context` is NOT concurrency-safe.** Copy with `Copy()`/`CopyTo()` before running parallel branches (see `dual_selector`, `fallback`). Per-plugin state must use `query_context.RegKey()` + `StoreValue`/`GetValue`.
-- **Buffer ownership:** acquire/release with `pool.GetBuf`/`pool.ReleaseBuf`; `Upstream.ExchangeContext` returns pooled `*[]byte`. Never retain query/response byte slices.
+- **Buffer ownership:** there is no buffer pool. `[]byte` values are plain slices; whoever allocates them owns them and Go's GC reclaims them. `Upstream.ExchangeContext` returns a fresh `[]byte` the caller may modify. Only `pkg/upstream/transport` keeps an unexported `sync.Pool` for write framing, where the buffer lifetime is bounded inside one function.
 - **Shutdown:** goroutines must be attached via `m.GetSafeClose().Attach(...)`; any fatal error calls `SendCloseSignal(err)`.
 - **Platform-specific files:** `//go:build linux` for nftset, ipset, UDP OOB, SO_MARK/SO_BINDTODEVICE; the `*_other.go` counterparts are **silent no-op stubs** (e.g. nftset on macOS does nothing).
 - **Generated code:** `plugin/executable/cache/dump.pb.go` from `dump.proto` (protoc v4.24.3, protoc-gen-go v1.31.0). No `go:generate` directive — regenerate manually and keep versions in sync.
