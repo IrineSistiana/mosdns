@@ -87,6 +87,12 @@ func NewReuseConnTransport(opt ReuseConnOpts) *ReuseConnTransport {
 func (t *ReuseConnTransport) ExchangeContext(ctx context.Context, m []byte) ([]byte, error) {
 	const maxRetry = 2
 
+	queryPayload, err := copyMsgWithLenHdr(m)
+	if err != nil {
+		return nil, err
+	}
+	defer putWriteBuf(queryPayload)
+
 	retry := 0
 	for {
 		var isNewConn bool
@@ -102,13 +108,7 @@ func (t *ReuseConnTransport) ExchangeContext(ctx context.Context, m []byte) ([]b
 			}
 		}
 
-		queryPayload, err := copyMsgWithLenHdr(m)
-		if err != nil {
-			return nil, err
-		}
-
 		resp, err := c.exchange(ctx, *queryPayload)
-		putWriteBuf(queryPayload)
 		if err != nil {
 			if !isNewConn && retry <= maxRetry {
 				retry++
@@ -200,17 +200,22 @@ func (t *ReuseConnTransport) getIdleConn() (*reusableConn, error) {
 // It always returns a nil error.
 func (t *ReuseConnTransport) Close() error {
 	t.m.Lock()
-	defer t.m.Unlock()
 	if t.closed {
+		t.m.Unlock()
 		return nil
 	}
 	t.closed = true
+	conns := make([]*reusableConn, 0, len(t.conns))
 	for c := range t.conns {
 		delete(t.conns, c)
 		delete(t.idleConns, c)
-		c.closeWithErrByTransport(ErrClosedTransport)
+		conns = append(conns, c)
 	}
 	t.ctxCancel(ErrClosedTransport)
+	t.m.Unlock()
+	for _, c := range conns {
+		c.closeWithErrByTransport(ErrClosedTransport)
+	}
 	return nil
 }
 

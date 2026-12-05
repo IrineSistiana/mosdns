@@ -24,6 +24,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,8 +32,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
 	"github.com/IrineSistiana/mosdns/v5/pkg/utils"
 	"github.com/miekg/dns"
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 )
 
 func newUDPTestServer(t testing.TB, handler dns.Handler) (addr string, shutdownFunc func()) {
@@ -85,6 +89,134 @@ func TestDoHCloseClosesIdleConnections(t *testing.T) {
 	case <-closed:
 	case <-ctx.Done():
 		t.Fatal("idle HTTPS connection remained open after Close")
+	}
+}
+
+func TestQUICUpstreamClosesSocket(t *testing.T) {
+	for _, addr := range []string{"quic://127.0.0.1", "h3://127.0.0.1/dns-query"} {
+		t.Run(addr, func(t *testing.T) {
+			u, err := NewUpstream(addr, Opt{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var group *closeGroup
+			switch v := u.(type) {
+			case *upstreamWithCloser:
+				group = v.closer.(*closeGroup)
+			case *dohWithClose:
+				group = v.closer.(*closeGroup)
+			default:
+				t.Fatalf("unexpected upstream type %T", u)
+			}
+			qt := group.closers[1].(*quic.Transport)
+			if err := u.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := u.Close(); err != nil {
+				t.Fatalf("second Close: %v", err)
+			}
+			_, err = qt.Conn.WriteTo([]byte{0}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53})
+			if !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("socket write error = %v, want net.ErrClosed", err)
+			}
+		})
+	}
+}
+
+func TestQUICExchangesAndClose(t *testing.T) {
+	cert, err := utils.GenerateCertificate("localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scheme := range []string{"quic", "h3"} {
+		t.Run(scheme, func(t *testing.T) {
+			msg := new(dns.Msg)
+			msg.SetQuestion("example.test.", dns.TypeA)
+			msg.Id = 0x1234
+			q, err := msg.Pack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := new(dns.Msg)
+			reply.SetReply(msg)
+			reply.Id = 0
+			response, err := reply.Pack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var addr string
+			if scheme == "quic" {
+				l, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"doq"}}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = l.Close() })
+				addr = l.Addr().String()
+				go func() {
+					c, err := l.Accept(context.Background())
+					if err != nil {
+						return
+					}
+					defer c.CloseWithError(0, "")
+					s, err := c.AcceptStream(context.Background())
+					if err != nil {
+						return
+					}
+					_, err = dnsutils.ReadRawMsgFromTCP(s)
+					if err == nil {
+						_, _ = dnsutils.WriteRawMsgToTCP(s, response)
+					}
+					_ = s.Close()
+					<-c.Context().Done()
+				}()
+			} else {
+				conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := &http3.Server{TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write(response)
+				})}
+				t.Cleanup(func() { _ = s.Close(); _ = conn.Close() })
+				addr = conn.LocalAddr().String()
+				go s.Serve(conn)
+			}
+			u, err := NewUpstream(scheme+"://"+addr, Opt{TLSConfig: &tls.Config{InsecureSkipVerify: true}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = u.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			r, err := u.ExchangeContext(ctx, q)
+			if err != nil || len(r) != len(response) || r[0] != q[0] || r[1] != q[1] {
+				t.Fatalf("ExchangeContext = %x, %v", r, err)
+			}
+			if err := u.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+type testCloser func() error
+
+func (f testCloser) Close() error { return f() }
+
+func TestCloseGroupClosesAllOnce(t *testing.T) {
+	want := errors.New("close error")
+	var calls []int
+	g := &closeGroup{closers: []io.Closer{
+		testCloser(func() error { calls = append(calls, 1); return want }),
+		testCloser(func() error { calls = append(calls, 2); return nil }),
+	}}
+	for i := 0; i < 2; i++ {
+		if err := g.Close(); !errors.Is(err, want) {
+			t.Fatalf("Close error = %v", err)
+		}
+	}
+	if len(calls) != 2 || calls[0] != 1 || calls[1] != 2 {
+		t.Fatalf("close calls = %v", calls)
 	}
 }
 

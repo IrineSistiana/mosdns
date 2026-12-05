@@ -21,6 +21,8 @@ package transport
 
 import (
 	"context"
+	"errors"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -28,6 +30,33 @@ import (
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 )
+
+func TestReuseOversizedQueryDoesNotDial(t *testing.T) {
+	rt := NewReuseConnTransport(ReuseConnOpts{DialContext: func(context.Context) (NetConn, error) {
+		t.Error("unexpected dial")
+		return nil, errors.New("unexpected dial")
+	}})
+	defer rt.Close()
+	_, err := rt.ExchangeContext(context.Background(), make([]byte, dns.MaxMsgSize+1))
+	if !errors.Is(err, ErrPayloadOverFlow) {
+		t.Fatalf("error = %v, want ErrPayloadOverFlow", err)
+	}
+}
+
+func TestReuseCloseConcurrentWithReadFailure(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		client, peer := net.Pipe()
+		rt := NewReuseConnTransport(ReuseConnOpts{})
+		if rt.newReusableConn(client) == nil {
+			t.Fatal("connection rejected")
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); _ = peer.Close() }()
+		go func() { defer wg.Done(); _ = rt.Close() }()
+		wg.Wait()
+	}
+}
 
 func Test_ReuseConnTransport(t *testing.T) {
 	const idleTimeout = time.Second * 5

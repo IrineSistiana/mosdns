@@ -31,6 +31,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/mlog"
@@ -264,12 +265,6 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 		}
 	}
 
-	closeIfFuncErr := func(c io.Closer) {
-		if err != nil {
-			c.Close()
-		}
-	}
-
 	switch addrURL.Scheme {
 	case "", "udp":
 		const defaultPort = 53
@@ -426,9 +421,7 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 			quicConfig := newDefaultClientQuicConfig()
 			quicConfig.MaxIdleTimeout = idleConnTimeout
 
-			defer closeIfFuncErr(quicTransport)
-			addonCloser = quicTransport
-			t = &http3.Transport{
+			h3Transport := &http3.Transport{
 				TLSClientConfig: opt.TLSConfig,
 				QUICConfig:      quicConfig,
 				Dial: func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
@@ -440,6 +433,8 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 				},
 				MaxResponseHeaderBytes: 4 * 1024,
 			}
+			addonCloser = &closeGroup{closers: []io.Closer{h3Transport, quicTransport, conn}}
+			t = h3Transport
 		} else {
 			tcpDialer, err := newTcpDialer(false, defaultPort)
 			if err != nil {
@@ -474,6 +469,9 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 
 		u, err := doh.NewUpstream(addrURL.String(), t, opt.Logger)
 		if err != nil {
+			if addonCloser != nil {
+				_ = addonCloser.Close()
+			}
 			return nil, fmt.Errorf("failed to create doh upstream, %w", err)
 		}
 
@@ -539,21 +537,48 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 			}
 			c, err = ec.NextConnection(ctx)
 			if err != nil {
+				_ = ec.CloseWithError(0, "")
 				return nil, err
 			}
 			return transport.NewQuicDnsConn(c), nil
 		}
 
-		return transport.NewPipelineTransport(transport.PipelineOpts{
+		pipeline := transport.NewPipelineTransport(transport.PipelineOpts{
 			DialContext: dialDnsConn,
 			// Quic rfc recommendation is 100. Some implications use 65535.
 			MaxConcurrentQueryWhileDialing: 90,
 			Logger:                         opt.Logger,
-		}), nil
+		})
+		return &upstreamWithCloser{
+			Upstream: pipeline,
+			closer:   &closeGroup{closers: []io.Closer{pipeline, t, uc}},
+		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported protocol [%s]", addrURL.Scheme)
 	}
 }
+
+type closeGroup struct {
+	once    sync.Once
+	closers []io.Closer
+	err     error
+}
+
+func (g *closeGroup) Close() error {
+	g.once.Do(func() {
+		for _, c := range g.closers {
+			g.err = errors.Join(g.err, c.Close())
+		}
+	})
+	return g.err
+}
+
+type upstreamWithCloser struct {
+	Upstream
+	closer io.Closer
+}
+
+func (u *upstreamWithCloser) Close() error { return u.closer.Close() }
 
 type udpWithFallback struct {
 	u *transport.PipelineTransport

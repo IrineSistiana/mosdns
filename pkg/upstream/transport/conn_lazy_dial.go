@@ -42,7 +42,7 @@ func newLazyDnsConn(
 	if dialTimeout <= 0 {
 		dialTimeout = defaultDialTimeout
 	}
-	dialCtx, cancelDial := context.WithTimeout(context.Background(), defaultDialTimeout)
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), dialTimeout)
 	lc := &lazyDnsConn{
 		maxConcurrentQuery: maxConcurrentQueryWhileDialing,
 		cancelDial:         cancelDial,
@@ -146,6 +146,7 @@ func (ote *lazyDnsConnEarlyReservedExchanger) ExchangeReserved(ctx context.Conte
 	case <-ote.dialFinished:
 		dc, err := ote.c, ote.dialErr
 		if err != nil {
+			ote.earlyReserveCallWg.Done()
 			return nil, err
 		}
 		rec, _ := dc.ReserveNewQuery()
