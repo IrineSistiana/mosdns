@@ -59,3 +59,39 @@ func TestDomainScanner(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeDomain(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{".", ""},
+		{"GOOGLE.com.", "google.com"},
+		{"google.com", "google.com"},
+		{"google.com..", "google.com."},
+	}
+	for _, tt := range tests {
+		if got := NormalizeDomain(tt.in); got != tt.want {
+			t.Errorf("NormalizeDomain(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestTrimDot(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{".", ""},
+		{"a.", "a"},
+		{"a.b.", "a.b"},
+		{"a.b", "a.b"},
+	}
+	for _, tt := range tests {
+		if got := TrimDot(tt.in); got != tt.want {
+			t.Errorf("TrimDot(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

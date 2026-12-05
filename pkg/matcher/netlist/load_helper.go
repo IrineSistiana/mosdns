@@ -40,8 +40,11 @@ func LoadFromReader(l *List, reader io.Reader) error {
 		s := scanner.Text()
 		s = strings.TrimSpace(s)
 		s = utils.RemoveComment(s, "#")
-		s = utils.RemoveComment(s, " ")
-		if len(s) == 0 {
+		// Only the first field is an IP/prefix. Anything after the first
+		// whitespace (space or tab) is trailing junk and is ignored.
+		if f := strings.Fields(s); len(f) > 0 {
+			s = f[0]
+		} else {
 			continue
 		}
 		err := LoadFromText(l, s)

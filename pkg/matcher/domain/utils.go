@@ -104,13 +104,16 @@ func (n *labelNode[T]) getChild(key string) *labelNode[T] {
 	return n.children[key]
 }
 
+// len returns the number of rules stored in this node and its children.
+// The value stored at the node itself is counted too, which includes the
+// root node that holds the match-all rule ("." or "").
 func (n *labelNode[T]) len() int {
 	l := 0
+	if n.hasValue() {
+		l++
+	}
 	for _, node := range n.children {
 		l += node.len()
-		if node.hasValue() {
-			l++
-		}
 	}
 	return l
 }

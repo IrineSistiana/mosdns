@@ -51,17 +51,24 @@ func mustValid(l []netip.Prefix) {
 
 // Append appends new netip.Prefix(s) to the list.
 // This modified the list. Caller must call List.Sort() before calling List.Contains()
+//
+// Append panics if any prefix is invalid. IPv4 prefixes are converted to their
+// 4-in-6 form so that the whole list can be sorted and searched uniformly.
+// The given slice is not modified.
 func (list *List) Append(newNet ...netip.Prefix) {
-	for i, n := range newNet {
-		addr := to6(n.Addr())
-		bits := n.Bits()
-		if n.Addr().Is4() {
-			bits += 96
-		}
-		newNet[i] = netip.PrefixFrom(addr, bits).Masked()
+	if len(newNet) == 0 {
+		return
 	}
 	mustValid(newNet)
-	list.e = append(list.e, newNet...)
+	for _, n := range newNet {
+		addr := n.Addr()
+		bits := n.Bits()
+		if addr.Is4() {
+			addr = to6(addr)
+			bits += 96
+		}
+		list.e = append(list.e, netip.PrefixFrom(addr, bits).Masked())
+	}
 	list.sorted = false
 }
 
