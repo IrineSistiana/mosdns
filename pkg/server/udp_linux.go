@@ -90,7 +90,7 @@ func initOobHandler(c *net.UDPConn) (getSrcAddrFromOOB, writeSrcAddrToOOB, error
 	if err := sc.Control(func(fd uintptr) {
 		v, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_DOMAIN)
 		if err != nil {
-			controlErr = os.NewSyscallError("failed to get SO_PROTOCOL", err)
+			controlErr = os.NewSyscallError("getsockopt SO_DOMAIN", err)
 			return
 		}
 		switch v {
@@ -115,7 +115,7 @@ func initOobHandler(c *net.UDPConn) (getSrcAddrFromOOB, writeSrcAddrToOOB, error
 			controlErr = fmt.Errorf("socket protocol %d is not supported", v)
 		}
 	}); err != nil {
-		return nil, nil, fmt.Errorf("control fd err, %w", controlErr)
+		return nil, nil, fmt.Errorf("control fd err, %w", err)
 	}
 
 	if controlErr != nil {

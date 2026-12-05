@@ -7,14 +7,10 @@ import (
 	"github.com/miekg/dns"
 )
 
-// Handler handles incoming request q and MUST ALWAYS return a response.
-// Handler MUST handle dns errors by itself and return a proper error responses.
-// e.g. Return a SERVFAIL if something goes wrong.
-// If Handle() returns a nil resp, caller will
-// udp: do nothing.
-// tcp/dot: close the connection immediately.
-// doh: send a 500 response.
-// doq: close the stream immediately.
+// Handler processes DNS requests and may be called concurrently. It should
+// return an appropriate DNS error response, such as SERVFAIL, on failure.
+// A nil response drops the request: UDP sends nothing, TCP closes the
+// connection, DoH returns HTTP 500, and DoQ closes the stream.
 type Handler interface {
 	Handle(ctx context.Context, q *dns.Msg, meta QueryMeta) (resp *dns.Msg)
 }

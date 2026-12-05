@@ -77,7 +77,7 @@ func (h *HttpHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if xff := req.Header.Get(header); len(xff) != 0 {
 			addr, err := readClientAddrFromXFF(xff)
 			if err != nil {
-				h.warnErr(req, "failed to get client ip from header", fmt.Errorf("failed to prase header %s: %s, %s", header, xff, err))
+				h.warnErr(req, "failed to get client ip from header", fmt.Errorf("failed to parse header %s: %s, %w", header, xff, err))
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -160,9 +160,12 @@ func ReadMsgFromReq(req *http.Request) (*dns.Msg, error) {
 			return nil, errInvalidMediaType
 		}
 
-		b, err = io.ReadAll(io.LimitReader(req.Body, dns.MaxMsgSize))
+		b, err = io.ReadAll(io.LimitReader(req.Body, dns.MaxMsgSize+1))
 		if err != nil {
 			return nil, fmt.Errorf("failed to read request body: %w", err)
+		}
+		if len(b) > dns.MaxMsgSize {
+			return nil, fmt.Errorf("msg length exceeds %d bytes", dns.MaxMsgSize)
 		}
 	default:
 		return nil, fmt.Errorf("unsupported method: %s", req.Method)
