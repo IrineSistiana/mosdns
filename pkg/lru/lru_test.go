@@ -21,118 +21,190 @@ package lru
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func Test_lru(t *testing.T) {
-	var q *LRU[int, int]
-	reset := func(maxSize int) {
-		t.Helper()
-		q = NewLRU[int, int](maxSize, nil)
+// checkConsistent verifies that the index map and the list agree.
+func checkConsistent(t *testing.T, q *LRU[int, int]) {
+	t.Helper()
+	assert.Equal(t, len(q.m), q.l.Len(), "index map and list length diverged")
+	assert.Equal(t, len(q.m), q.Len())
+
+	// Every list element must be indexed, and be the index target.
+	n := 0
+	for e := q.l.Front(); e != nil; e = e.Next() {
+		n++
+		require.Same(t, e, q.m[e.Value.key], "element %d is not indexed", e.Value.key)
 	}
+	assert.Equal(t, len(q.m), n)
+}
 
-	add := func(keys ...int) {
-		t.Helper()
-		for _, key := range keys {
-			q.Add(key, key)
-		}
+// order returns the keys from least to most recently used.
+func order(q *LRU[int, int]) []int {
+	s := make([]int, 0, q.Len())
+	for e := q.l.Front(); e != nil; e = e.Next() {
+		s = append(s, e.Value.key)
 	}
+	return s
+}
 
-	mustGet := func(keys ...int) {
-		t.Helper()
-		for _, key := range keys {
-			gotV, ok := q.Get(key)
-			if !ok || gotV != key {
-				t.Fatalf("want %v, got %v", key, gotV)
-			}
-		}
+func TestNewLRURejectsNonPositiveSize(t *testing.T) {
+	assert.Panics(t, func() { NewLRU[int, int](0, nil) })
+	assert.Panics(t, func() { NewLRU[int, int](-1, nil) })
+}
+
+func TestAddAndGet(t *testing.T) {
+	q := NewLRU[int, int](4, nil)
+
+	// Duplicate adds update in place and must not grow the LRU.
+	for i := 0; i < 5; i++ {
+		q.Add(1, 100+i)
 	}
+	assert.Equal(t, 1, q.Len())
+	v, ok := q.Get(1)
+	assert.True(t, ok)
+	assert.Equal(t, 104, v)
+	checkConsistent(t, q)
 
-	emptyGet := func(keys ...int) {
-		t.Helper()
-		for _, key := range keys {
-			gotV, ok := q.Get(key)
-			if ok {
-				t.Fatalf("want empty, got %v", gotV)
-			}
-		}
-	}
+	// Missing keys are reported as absent.
+	_, ok = q.Get(2)
+	assert.False(t, ok)
 
-	mustPopOldest := func(keys ...int) {
-		t.Helper()
-		for _, key := range keys {
-			gotKey, gotV, ok := q.PopOldest()
-			if !ok {
-				t.Fatal()
-			}
-			if gotKey != key || gotV != gotKey {
-				t.Fatalf("want key: %v, v: %v, got key: %v, v:%v", key, key, gotKey, gotV)
-			}
-		}
-	}
+	q.Add(2, 2)
+	q.Add(3, 3)
+	assert.Equal(t, []int{1, 2, 3}, order(q))
+	checkConsistent(t, q)
+}
 
-	emptyPop := func() {
-		t.Helper()
-		gotKey, gotV, ok := q.PopOldest()
-		if ok {
-			t.Fatalf("want empty result, got key: %v, v:%v", gotKey, gotV)
-		}
-	}
+func TestOverflowEvictsOldest(t *testing.T) {
+	var evicted []int
+	q := NewLRU[int, int](2, func(k, v int) {
+		assert.Equal(t, k, v, "onEvict should report the stored value")
+		evicted = append(evicted, k)
+	})
 
-	checkLen := func(want int) {
-		t.Helper()
-		if q.l.Len() != len(q.m) {
-			t.Fatalf("possible mem leak: q.l.Len() %v != len(q.m){ %v", q.l.Len(), len(q.m))
-		}
-		if want != q.Len() {
-			t.Fatalf("want %v, got %v", want, q.Len())
-		}
-	}
+	q.Add(1, 1)
+	q.Add(2, 2)
+	q.Add(3, 3)
 
-	// test add
-	reset(4)
-	add(1, 1, 1, 1, 1, 1, 2, 3)
-	checkLen(3)
-	mustGet(1, 2, 3)
+	assert.Equal(t, []int{1}, evicted)
+	assert.Equal(t, 2, q.Len())
+	assert.Equal(t, []int{2, 3}, order(q))
+	_, ok := q.Get(1)
+	assert.False(t, ok)
+	checkConsistent(t, q)
 
-	// test add overflow
-	reset(2)
-	add(1, 2, 3, 4, 5)
-	checkLen(2)
-	mustGet(4, 5)
-	emptyGet(1, 2, 3)
+	// A Get refreshes recency: after Get(2) the order is 3, 2, so adding 4
+	// must evict key 3 rather than key 2.
+	_, ok = q.Get(2)
+	require.True(t, ok)
+	q.Add(4, 4)
+	assert.Equal(t, []int{1, 3}, evicted)
+	assert.Equal(t, []int{2, 4}, order(q))
+	checkConsistent(t, q)
+}
 
-	// test pop
-	reset(3)
-	add(1, 2, 3)
-	mustPopOldest(1, 2, 3)
-	checkLen(0)
-	emptyPop()
+func TestAddDoesNotEvictWhenUpdating(t *testing.T) {
+	var evicted []int
+	q := NewLRU[int, int](2, func(k, v int) { evicted = append(evicted, k) })
+	q.Add(1, 1)
+	q.Add(2, 2)
 
-	// test del
-	reset(3)
-	add(1, 2, 3)
+	// Updating an existing key at full capacity must not evict anything.
+	q.Add(1, 10)
+	assert.Empty(t, evicted)
+	assert.Equal(t, []int{2, 1}, order(q))
+	checkConsistent(t, q)
+}
+
+func TestDel(t *testing.T) {
+	var evicted []int
+	q := NewLRU[int, int](3, func(k, v int) { evicted = append(evicted, k) })
+	q.Add(1, 1)
+	q.Add(2, 2)
+	q.Add(3, 3)
+
 	q.Del(2)
-	q.Del(9999)
-	mustPopOldest(1, 3)
+	q.Del(9999) // no-op
+	assert.Equal(t, []int{2}, evicted)
+	assert.Equal(t, []int{1, 3}, order(q))
+	checkConsistent(t, q)
+}
 
-	// test clean
-	reset(4)
-	add(1, 2, 3, 4)
-	cleanFunc := func(key int, v int) (remove bool) {
-		switch key {
-		case 1, 3:
-			return true
-		}
-		return false
-	}
-	if cleaned := q.Clean(cleanFunc); cleaned != 2 {
-		t.Fatalf("q.Clean want cleaned = 2, got %v", cleaned)
-	}
-	mustPopOldest(2, 4)
+func TestPopOldest(t *testing.T) {
+	var evicted []int
+	q := NewLRU[int, int](3, func(k, v int) { evicted = append(evicted, k) })
+	q.Add(1, 1)
+	q.Add(2, 2)
+	q.Add(3, 3)
 
-	// test lru
-	reset(4)
-	add(1, 2, 3, 4) // 1 2 3 4
-	mustGet(2, 3)   // 1 4 2 3
-	mustPopOldest(1, 4, 2, 3)
+	for _, want := range []int{1, 2, 3} {
+		key, v, ok := q.PopOldest()
+		require.True(t, ok)
+		assert.Equal(t, want, key)
+		assert.Equal(t, want, v)
+		checkConsistent(t, q)
+	}
+
+	key, v, ok := q.PopOldest()
+	assert.False(t, ok)
+	assert.Zero(t, key)
+	assert.Zero(t, v)
+
+	// PopOldest hands ownership to the caller, so onEvict must not fire.
+	assert.Empty(t, evicted)
+}
+
+func TestClean(t *testing.T) {
+	var evicted []int
+	q := NewLRU[int, int](8, func(k, v int) { evicted = append(evicted, k) })
+	for i := 1; i <= 5; i++ {
+		q.Add(i, i)
+	}
+
+	// Refresh 2 and 4 so their position differs from insertion order.
+	_, _ = q.Get(2)
+	_, _ = q.Get(4)
+	assert.Equal(t, []int{1, 3, 5, 2, 4}, order(q))
+
+	removed := q.Clean(func(k, v int) bool { return k%2 == 0 })
+	assert.Equal(t, 2, removed)
+	assert.ElementsMatch(t, []int{2, 4}, evicted)
+	assert.Equal(t, []int{1, 3, 5}, order(q))
+	checkConsistent(t, q)
+
+	// Cleaning an empty LRU is a no-op.
+	q.Flush()
+	assert.Equal(t, 0, q.Clean(func(int, int) bool { return true }))
+}
+
+func TestFlush(t *testing.T) {
+	var evicted []int
+	q := NewLRU[int, int](4, func(k, v int) { evicted = append(evicted, k) })
+	q.Add(1, 1)
+	q.Add(2, 2)
+
+	q.Flush()
+	assert.Equal(t, 0, q.Len())
+	assert.Nil(t, q.l.Front())
+	assert.Empty(t, evicted, "Flush must not call onEvict")
+	checkConsistent(t, q)
+
+	// The LRU must stay usable after Flush.
+	q.Add(3, 3)
+	v, ok := q.Get(3)
+	assert.True(t, ok)
+	assert.Equal(t, 3, v)
+	checkConsistent(t, q)
+}
+
+func TestNilOnEvict(t *testing.T) {
+	q := NewLRU[int, int](1, nil)
+	q.Add(1, 1)
+	q.Add(2, 2) // overflow eviction
+	q.Del(2)
+	q.Flush()
+	assert.Equal(t, 0, q.Len())
 }

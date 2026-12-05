@@ -17,46 +17,63 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+// Package cache implements a size-bounded, concurrent-safe key-value cache with
+// per-entry expiration.
 package cache
 
 import (
+	"sync/atomic"
+	"time"
+
 	"github.com/IrineSistiana/mosdns/v5/pkg/concurrent_lru"
 	"github.com/IrineSistiana/mosdns/v5/pkg/concurrent_map"
 	"github.com/IrineSistiana/mosdns/v5/pkg/utils"
-	"sync/atomic"
-	"time"
 )
 
 const (
 	defaultCleanerInterval = time.Second * 10
+
+	// minSize is the smallest size New accepts. Sizes below it would make the
+	// underlying sharded map effectively unbounded (the per-shard limit would
+	// round down to zero), so they are rounded up instead.
+	minSize = 1024
 )
 
+// Key is a cache key. Sum must be stable for the lifetime of the key and
+// distribute keys evenly across shards.
 type Key interface {
 	concurrent_lru.Hashable
 }
 
+// Value is a cache value. There is no restriction on it.
 type Value interface {
 	any
 }
 
-// Cache is a simple map cache that stores values in memory.
+// Cache is a size-bounded map cache that stores values in memory.
 // It is safe for concurrent use.
 type Cache[K Key, V Value] struct {
-	opts Opts
-
 	closed      atomic.Bool
 	closeNotify chan struct{}
 	m           *concurrent_map.Map[K, *elem[V]]
 }
 
+// Opts configures a Cache.
 type Opts struct {
-	Size            int
+	// Size is the maximum number of entries. Values below minSize (1024) are
+	// rounded up to minSize. A zero value means the default of 1024.
+	Size int
+	// CleanerInterval is how often expired entries are swept. A zero or
+	// negative value means defaultCleanerInterval.
 	CleanerInterval time.Duration
 }
 
 func (opts *Opts) init() {
 	utils.SetDefaultNum(&opts.Size, 1024)
-	utils.SetDefaultNum(&opts.CleanerInterval, defaultCleanerInterval)
+	utils.SetDefaultUnsignNum(&opts.CleanerInterval, defaultCleanerInterval)
+	if opts.Size < minSize {
+		opts.Size = minSize
+	}
 }
 
 type elem[V Value] struct {
@@ -64,11 +81,11 @@ type elem[V Value] struct {
 	expirationTime time.Time
 }
 
-// New initializes a Cache.
-// The minimum size is 1024.
-// cleanerInterval specifies the interval that Cache scans
-// and discards expired values. If cleanerInterval <= 0, a default
-// interval will be used.
+// New initializes a Cache and starts its background cleaner.
+// The caller must call Close to stop the cleaner.
+//
+// The minimum size is 1024: smaller values are rounded up, and a zero Size uses
+// the default. If CleanerInterval is not positive, a default interval is used.
 func New[K Key, V Value](opts Opts) *Cache[K, V] {
 	opts.init()
 	c := &Cache[K, V]{
@@ -79,7 +96,7 @@ func New[K Key, V Value](opts Opts) *Cache[K, V] {
 	return c
 }
 
-// Close closes the inner cleaner of this cache.
+// Close stops the background cleaner. It is safe to call Close multiple times.
 func (c *Cache[K, V]) Close() error {
 	if ok := c.closed.CompareAndSwap(false, true); ok {
 		close(c.closeNotify)
@@ -87,19 +104,29 @@ func (c *Cache[K, V]) Close() error {
 	return nil
 }
 
+// Get returns the value stored for key and its expiration time. ok is false if
+// key is not present or has expired.
 func (c *Cache[K, V]) Get(key K) (v V, expirationTime time.Time, ok bool) {
-	if e, hasEntry := c.m.Get(key); hasEntry {
-		if e.expirationTime.Before(time.Now()) {
-			c.m.Del(key)
-			return
-		}
-		return e.v, e.expirationTime, true
+	e, hasEntry := c.m.Get(key)
+	if !hasEntry {
+		return
 	}
-	return
+	if e.expirationTime.Before(time.Now()) {
+		// Drop the entry, but only if it is still the expired element that was
+		// read above: a concurrent Store may have replaced it with a fresh one.
+		c.m.TestAndSet(key, func(cur *elem[V], exists bool) (*elem[V], bool, bool) {
+			return nil, false, exists && cur == e
+		})
+		return
+	}
+	return e.v, e.expirationTime, true
 }
 
-// Range calls f through all entries. If f returns an error, the same error will be returned
-// by Range.
+// Range calls f for every entry currently stored, including entries that have
+// expired but have not been swept yet. If f returns an error, iteration stops
+// and Range returns that error.
+//
+// f runs while the underlying shard is locked; it must not call back into c.
 func (c *Cache[K, V]) Range(f func(key K, v V, expirationTime time.Time) error) error {
 	cf := func(key K, v *elem[V]) (newV *elem[V], setV bool, delV bool, err error) {
 		return nil, false, false, f(key, v.v, v.expirationTime)
@@ -107,20 +134,18 @@ func (c *Cache[K, V]) Range(f func(key K, v V, expirationTime time.Time) error) 
 	return c.m.RangeDo(cf)
 }
 
-// Store stores this kv in cache. If expirationTime is before time.Now(),
-// Store is an noop.
+// Store stores v under key until expirationTime. If expirationTime is not after
+// the current time, Store does nothing.
 func (c *Cache[K, V]) Store(key K, v V, expirationTime time.Time) {
 	now := time.Now()
 	if now.After(expirationTime) {
 		return
 	}
 
-	e := &elem[V]{
+	c.m.Set(key, &elem[V]{
 		v:              v,
 		expirationTime: expirationTime,
-	}
-	c.m.Set(key, e)
-	return
+	})
 }
 
 func (c *Cache[K, V]) gcLoop(interval time.Duration) {
@@ -139,6 +164,8 @@ func (c *Cache[K, V]) gcLoop(interval time.Duration) {
 	}
 }
 
+// gc removes all entries that expired strictly before now. An entry whose
+// expiration time is exactly now is still considered live, matching Get.
 func (c *Cache[K, V]) gc(now time.Time) {
 	f := func(key K, v *elem[V]) (newV *elem[V], setV, delV bool, err error) {
 		return nil, false, now.After(v.expirationTime), nil
@@ -146,12 +173,13 @@ func (c *Cache[K, V]) gc(now time.Time) {
 	_ = c.m.RangeDo(f)
 }
 
-// Len returns the current size of this cache.
+// Len returns the current number of stored entries, including expired entries
+// that have not been swept yet.
 func (c *Cache[K, V]) Len() int {
 	return c.m.Len()
 }
 
-// Flush removes all stored entries from this cache.
+// Flush removes all stored entries.
 func (c *Cache[K, V]) Flush() {
 	c.m.Flush()
 }

@@ -139,6 +139,145 @@ func TestConcurrentMap_TestAndSet(t *testing.T) {
 	}
 }
 
+func TestMapCacheSizeBound(t *testing.T) {
+	t.Run("small size still bounded", func(t *testing.T) {
+		// Sizes below MapShardSize used to round the per-shard limit down to
+		// zero, which made the map unbounded. They must be clamped to one entry
+		// per shard instead.
+		m := NewMapCache[testMapHashable, int](1)
+		for i := 0; i < 1024; i++ {
+			m.Set(testMapHashable(i), i)
+		}
+		if got, want := m.Len(), MapShardSize; got > want {
+			t.Fatalf("map exceeded the per-shard bound: got len %d, want <= %d", got, want)
+		}
+	})
+
+	t.Run("zero and negative sizes are unbounded", func(t *testing.T) {
+		for _, size := range []int{0, -1} {
+			m := NewMapCache[testMapHashable, int](size)
+			for i := 0; i < 512; i++ {
+				m.Set(testMapHashable(i), i)
+			}
+			if got := m.Len(); got != 512 {
+				t.Fatalf("size %d: want all 512 entries kept, got %d", size, got)
+			}
+		}
+	})
+}
+
+func TestShardSetKeepsExistingKeys(t *testing.T) {
+	// A shard of max 2 must not drop a live entry when overwriting an existing
+	// key, and must only hold two entries.
+	s := newShard[testMapHashable, int](2)
+	s.set(1, 1)
+	s.set(2, 2)
+	if got := s.len(); got != 2 {
+		t.Fatalf("want 2 entries, got %d", got)
+	}
+
+	s.set(1, 100) // overwrite: must not evict anything
+	if got := s.len(); got != 2 {
+		t.Fatalf("overwrite evicted an entry: want 2 entries, got %d", got)
+	}
+	if v, ok := s.get(1); !ok || v != 100 {
+		t.Fatalf("want (100, true), got (%d, %v)", v, ok)
+	}
+	if v, ok := s.get(2); !ok || v != 2 {
+		t.Fatalf("key 2 was evicted by an overwrite of key 1: got (%d, %v)", v, ok)
+	}
+
+	// Inserting a third key must evict exactly one entry.
+	s.set(3, 3)
+	if got := s.len(); got != 2 {
+		t.Fatalf("want 2 entries after overflow, got %d", got)
+	}
+	if v, ok := s.get(3); !ok || v != 3 {
+		t.Fatalf("newly inserted key missing: got (%d, %v)", v, ok)
+	}
+}
+
+func TestFlush(t *testing.T) {
+	m := NewMap[testMapHashable, int]()
+	for i := 0; i < 512; i++ {
+		m.Set(testMapHashable(i), i)
+	}
+	m.Flush()
+	if got := m.Len(); got != 0 {
+		t.Fatalf("Flush left %d entries", got)
+	}
+
+	// The map must remain usable after Flush.
+	m.Set(testMapHashable(1), 1)
+	if v, ok := m.Get(testMapHashable(1)); !ok || v != 1 {
+		t.Fatalf("map unusable after Flush: got (%d, %v)", v, ok)
+	}
+}
+
+// TestFlushRace guards against flushing the map while other goroutines read and
+// write it. Run with -race.
+func TestFlushRace(t *testing.T) {
+	m := NewMap[testMapHashable, int]()
+	for i := 0; i < 512; i++ {
+		m.Set(testMapHashable(i), i)
+	}
+
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 256; i++ {
+				k := testMapHashable(w*256 + i)
+				m.Set(k, i)
+				_, _ = m.Get(k)
+				_ = m.Len()
+			}
+		}(w)
+	}
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 64; i++ {
+				m.Flush()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestRangeDoMutates(t *testing.T) {
+	m := NewMap[testMapHashable, int]()
+	m.Set(1, 1)
+	m.Set(2, 2)
+	m.Set(3, 3)
+
+	// setV replaces the value, delV removes the key.
+	err := m.RangeDo(func(k testMapHashable, v int) (int, bool, bool, error) {
+		switch v {
+		case 1:
+			return 10, true, false, nil
+		case 2:
+			return 0, false, true, nil
+		}
+		return 0, false, false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v, ok := m.Get(1); !ok || v != 10 {
+		t.Fatalf("setV not applied: got (%d, %v)", v, ok)
+	}
+	if _, ok := m.Get(2); ok {
+		t.Fatal("delV not applied")
+	}
+	if v, ok := m.Get(3); !ok || v != 3 {
+		t.Fatalf("untouched key changed: got (%d, %v)", v, ok)
+	}
+}
+
 func BenchmarkConcurrentMap_Get_And_Set(b *testing.B) {
 	keys := make([]testMapHashable, 2048)
 	m := NewMap[testMapHashable, int]()
