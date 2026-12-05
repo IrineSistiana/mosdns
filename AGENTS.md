@@ -76,7 +76,8 @@ go test -race -v ./...                           # what CI runs (.github/workflo
 go test -race -run Test_sequence_Exec ./plugin/executable/sequence/   # single test
 go test ./plugin/ -run Test_plugins_init         # smoke-test all plugin init() funcs
 go vet ./...
-gofmt -l .                                       # no linter config exists in repo
+go fmt ./...                                     # format the whole module (vendor/ is excluded)
+gofmt -l . | grep -v '^vendor/'                  # list unformatted files; no linter config exists in repo
 
 go run . start -c ./config.yaml -d .             # run from source
 ./mosdns start -c config.yaml -d /etc/mosdns     # run built binary
@@ -106,5 +107,5 @@ python3 release.py                               # cross-platform release build
 - **Platform-specific files:** `//go:build linux` for nftset, ipset, UDP OOB, SO_MARK/SO_BINDTODEVICE; the `*_other.go` counterparts are **silent no-op stubs** (e.g. nftset on macOS does nothing).
 - **Generated code:** `plugin/executable/cache/dump.pb.go` from `dump.proto` (protoc v4.24.3, protoc-gen-go v1.31.0). No `go:generate` directive — regenerate manually and keep versions in sync.
 - **Deprecated options still in config:** `forward`'s `UpstreamConfig.MaxConns` has no effect (`TODO: (v6)`); `ecs_handler` warns that `mask` and dual-stack preset are deprecated. Don't propagate them into new code.
-- **Formatting drift:** `gofmt -l .` currently flags `coremain/run.go` (import order) and `pkg/nftset_utils/handler.go` (blank line). Not enforced by CI — don't reformat unrelated files.
+- **Always format after editing.** Once your edits and tests are done, run `go fmt ./...` (or `gofmt -w` on the changed files) so the whole module stays gofmt-clean. `./...` never includes `vendor/`, so no extra exclusion is needed. Verify with `gofmt -l . | grep -v '^vendor/'` — it must print nothing. CI does not enforce formatting, so this is on you.
 - **Low-level packages with single consumers** (not dead, but don't "clean up"): `pkg/list` ← `pkg/lru` ← `pkg/concurrent_lru` ← `pkg/cache`; `pkg/zone_file` ← `arbitrary`; `pkg/nftset_utils` ← `nftset`; `pkg/rate_limiter` ← `rate_limiter` plugin.
