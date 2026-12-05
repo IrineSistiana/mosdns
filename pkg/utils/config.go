@@ -22,35 +22,43 @@ package utils
 import (
 	"github.com/mitchellh/mapstructure"
 	"golang.org/x/exp/constraints"
-	"strconv"
 )
 
+// SetDefaultNum sets *p to d if *p is zero.
 func SetDefaultNum[K constraints.Integer | constraints.Float](p *K, d K) {
 	if *p == 0 {
 		*p = d
 	}
 }
 
+// SetDefaultUnsignNum sets *p to d if *p is not positive (i.e. zero or
+// negative). It is meant for values that must be non-negative, such as sizes
+// and timeouts.
 func SetDefaultUnsignNum[K constraints.Integer | constraints.Float](p *K, d K) {
 	if *p <= 0 {
 		*p = d
 	}
 }
 
+// SetDefaultString sets *p to d if *p is empty.
 func SetDefaultString(p *string, d string) {
 	if len(*p) == 0 {
 		*p = d
 	}
 }
 
+// CheckNumRange reports whether min <= v <= max.
 func CheckNumRange[K constraints.Integer | constraints.Float](v, min, max K) bool {
-	if v < min || v > max {
-		return false
-	}
-	return true
+	return v >= min && v <= max
 }
 
-// WeakDecode decodes args from config to output.
+// WeakDecode decodes in into output using weakly typed conversions, so that,
+// for example, a string "42" can be decoded into an int field.
+//
+// Struct fields are matched by their "yaml" tag. Decoding is strict about
+// unknown keys: if in contains a key that does not map to a field of output,
+// WeakDecode returns an error. This is intentional, so that a mistyped config
+// key fails loudly instead of being silently ignored.
 func WeakDecode(in any, output any) error {
 	config := &mapstructure.DecoderConfig{
 		ErrorUnused:      true,
@@ -65,13 +73,4 @@ func WeakDecode(in any, output any) error {
 	}
 
 	return decoder.Decode(in)
-}
-
-func ParseNameOrNum[T constraints.Integer](s string, m map[string]T) (T, bool) {
-	i, err := strconv.Atoi(s)
-	if err != nil {
-		v, ok := m[s]
-		return v, ok
-	}
-	return T(i), true
 }

@@ -29,40 +29,36 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
-	"os"
 	"time"
 )
 
-// LoadCertPool reads and loads certificates in certs.
-func LoadCertPool(certs []string) (*x509.CertPool, error) {
-	rootCAs := x509.NewCertPool()
-	for _, cert := range certs {
-		b, err := os.ReadFile(cert)
-		if err != nil {
-			return nil, err
-		}
-
-		if ok := rootCAs.AppendCertsFromPEM(b); !ok {
-			return nil, fmt.Errorf("no certificate was successfully parsed in %s", cert)
-		}
+// GenerateCertificate generates a self-signed ECDSA (P-256) certificate for
+// dnsName and returns it together with its private key.
+//
+// The certificate is valid for ten years and is intended for tests only. It is
+// not suitable for production use: it is self-signed, has no chain, and its
+// serial number is random rather than managed.
+func GenerateCertificate(dnsName string) (tls.Certificate, error) {
+	certPEM, keyPEM, err := generateCertificatePEM(dnsName)
+	if err != nil {
+		return tls.Certificate{}, err
 	}
-	return rootCAs, nil
+	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
-// GenerateCertificate generates an ecdsa certificate with given dnsName.
-// This should only use in test.
-func GenerateCertificate(dnsName string) (cert tls.Certificate, err error) {
+// generateCertificatePEM returns the PEM encoded certificate and private key
+// produced by GenerateCertificate.
+func generateCertificatePEM(dnsName string) (certPEM, keyPEM []byte, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return
+		return nil, nil, err
 	}
 
-	//serial number
+	// serial number
 	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
 	if err != nil {
-		err = fmt.Errorf("generate serial number: %w", err)
-		return
+		return nil, nil, fmt.Errorf("generate serial number: %w", err)
 	}
 
 	template := x509.Certificate{
@@ -80,28 +76,15 @@ func GenerateCertificate(dnsName string) (cert tls.Certificate, err error) {
 
 	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
 	if err != nil {
-		return
+		return nil, nil, err
 	}
 	b, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		return
+		return nil, nil, err
 	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b})
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
-	return tls.X509KeyPair(certPEM, keyPEM)
-}
-
-// ClosedChan returns true if c is closed.
-// c must not use for sending data and must be used in close() only.
-// If ClosedChan receives something from c, it panics.
-func ClosedChan(c chan struct{}) bool {
-	select {
-	case _, ok := <-c:
-		if !ok {
-			return true
-		}
-		panic("received from the chan")
-	default:
-		return false
-	}
+	// b is PKCS#8 encoded, so the PEM block must be labeled "PRIVATE KEY".
+	// Labeling it "EC PRIVATE KEY" would claim SEC1 encoding.
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: b})
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+	return certPEM, keyPEM, nil
 }

@@ -17,4 +17,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+// Package utils provides small, dependency-free helpers shared across mosdns
+// packages: config defaulting and decoding, string splitting, network address
+// parsing, TLS certificate generation for tests, and QUIC stateless reset key
+// derivation.
+//
+// Helpers in this package must not import other mosdns packages, so that any
+// package can depend on utils without creating an import cycle.
 package utils

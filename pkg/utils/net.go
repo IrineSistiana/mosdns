@@ -19,40 +19,14 @@
 
 package utils
 
-import (
-	"net"
-	"net/netip"
-)
-
-// GetIPFromAddr returns a net.IP from the given net.Addr.
-// addr can be *net.TCPAddr, *net.UDPAddr, *net.IPNet, *net.IPAddr
-// Will return nil otherwise.
-func GetIPFromAddr(addr net.Addr) (ip net.IP) {
-	switch v := addr.(type) {
-	case *net.TCPAddr:
-		return v.IP
-	case *net.UDPAddr:
-		return v.IP
-	case *net.IPNet:
-		return v.IP
-	case *net.IPAddr:
-		return v.IP
+// SplitSchemeAndHost splits addr into its scheme and the remainder, using
+// "://" as the separator. If addr contains no "://", the returned scheme is
+// empty and host is addr unchanged.
+//
+// Only the first "://" is considered, so "a://b://c" yields ("a", "b://c").
+func SplitSchemeAndHost(addr string) (scheme, host string) {
+	if scheme, host, ok := SplitString2(addr, "://"); ok {
+		return scheme, host
 	}
-	return nil
-}
-
-// GetAddrFromAddr returns netip.Addr from net.Addr.
-// See also: GetIPFromAddr.
-func GetAddrFromAddr(addr net.Addr) netip.Addr {
-	a, _ := netip.AddrFromSlice(GetIPFromAddr(addr))
-	return a
-}
-
-// SplitSchemeAndHost splits addr to protocol and host.
-func SplitSchemeAndHost(addr string) (protocol, host string) {
-	if protocol, host, ok := SplitString2(addr, "://"); ok {
-		return protocol, host
-	} else {
-		return "", addr
-	}
+	return "", addr
 }
