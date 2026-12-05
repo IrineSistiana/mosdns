@@ -25,6 +25,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -46,6 +48,43 @@ func newUDPTestServer(t testing.TB, handler dns.Handler) (addr string, shutdownF
 	go udpServer.ActivateAndServe()
 	return udpAddr, func() {
 		udpServer.Shutdown()
+	}
+}
+
+func TestDoHCloseClosesIdleConnections(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(make([]byte, 12))
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			select {
+			case closed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	server.StartTLS()
+	defer server.Close()
+
+	u, err := NewUpstream(server.URL, Opt{TLSConfig: &tls.Config{InsecureSkipVerify: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := u.ExchangeContext(ctx, make([]byte, 12)); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("idle HTTPS connection remained open after Close")
 	}
 }
 
@@ -130,13 +169,14 @@ func Test_fastUpstream(t *testing.T) {
 						u, err := NewUpstream(
 							scheme+"://"+addr,
 							Opt{
-								IdleTimeout: time.Second,
+								IdleTimeout: idleTimeout,
 								TLSConfig:   &tls.Config{InsecureSkipVerify: true},
 							},
 						)
 						if err != nil {
 							t.Fatal(err)
 						}
+						defer u.Close()
 
 						if err := testUpstream(u); err != nil {
 							t.Fatal(err)

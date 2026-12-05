@@ -71,7 +71,7 @@ func trySplitHostPort(s string) (string, uint16, error) {
 		port = uint16(n)
 		return host, port, nil
 	}
-	return s, 0, nil
+	return tryTrimIpv6Brackets(s), 0, nil
 }
 
 func parseBootstrapAp(s string) (netip.AddrPort, error) {
@@ -94,7 +94,7 @@ func tryTrimIpv6Brackets(s string) string {
 		return s
 	}
 	if s[0] == '[' && s[len(s)-1] == ']' {
-		return s[1 : len(s)-2]
+		return s[1 : len(s)-1]
 	}
 	return s
 }

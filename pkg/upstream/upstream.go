@@ -408,6 +408,7 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 
 		var t http.RoundTripper
 		var addonCloser io.Closer
+		var closeIdleConnections func()
 		if opt.EnableHTTP3 {
 			udpBootstrap, err := newUdpAddrResolveFunc(defaultPort)
 			if err != nil {
@@ -468,6 +469,7 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 			t2.ReadIdleTimeout = time.Second * 30
 			t2.PingTimeout = time.Second * 5
 			t = t1
+			closeIdleConnections = t1.CloseIdleConnections
 		}
 
 		u, err := doh.NewUpstream(addrURL.String(), t, opt.Logger)
@@ -476,8 +478,9 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 		}
 
 		return &dohWithClose{
-			u:      u,
-			closer: addonCloser,
+			u:                    u,
+			closer:               addonCloser,
+			closeIdleConnections: closeIdleConnections,
 		}, nil
 	case "quic", "doq":
 		const defaultPort = 853
@@ -575,8 +578,9 @@ func (u *udpWithFallback) Close() error {
 }
 
 type dohWithClose struct {
-	u      *doh.Upstream
-	closer io.Closer // maybe nil
+	u                    *doh.Upstream
+	closer               io.Closer // maybe nil
+	closeIdleConnections func()    // maybe nil
 }
 
 func (u *dohWithClose) ExchangeContext(ctx context.Context, m []byte) ([]byte, error) {
@@ -584,6 +588,9 @@ func (u *dohWithClose) ExchangeContext(ctx context.Context, m []byte) ([]byte, e
 }
 
 func (u *dohWithClose) Close() error {
+	if u.closeIdleConnections != nil {
+		u.closeIdleConnections()
+	}
 	if u.closer != nil {
 		return u.closer.Close()
 	}
