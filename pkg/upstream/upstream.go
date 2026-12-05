@@ -467,19 +467,11 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 			closeIdleConnections = t1.CloseIdleConnections
 		}
 
-		u, err := doh.NewUpstream(addrURL.String(), t, opt.Logger)
+		u, err := newDoHUpstream(addrURL.String(), t, addonCloser, closeIdleConnections, opt.Logger)
 		if err != nil {
-			if addonCloser != nil {
-				_ = addonCloser.Close()
-			}
-			return nil, fmt.Errorf("failed to create doh upstream, %w", err)
+			return nil, err
 		}
-
-		return &dohWithClose{
-			u:                    u,
-			closer:               addonCloser,
-			closeIdleConnections: closeIdleConnections,
-		}, nil
+		return u, nil
 	case "quic", "doq":
 		const defaultPort = 853
 		tlsConfig := opt.TLSConfig.Clone()
@@ -556,6 +548,17 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 	default:
 		return nil, fmt.Errorf("unsupported protocol [%s]", addrURL.Scheme)
 	}
+}
+
+func newDoHUpstream(endpoint string, t http.RoundTripper, closer io.Closer, closeIdleConnections func(), logger *zap.Logger) (*dohWithClose, error) {
+	u, err := doh.NewUpstream(endpoint, t, logger)
+	if err != nil {
+		if closer != nil {
+			_ = closer.Close()
+		}
+		return nil, fmt.Errorf("failed to create doh upstream, %w", err)
+	}
+	return &dohWithClose{u: u, closer: closer, closeIdleConnections: closeIdleConnections}, nil
 }
 
 type closeGroup struct {

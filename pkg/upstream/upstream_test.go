@@ -123,6 +123,38 @@ func TestQUICUpstreamClosesSocket(t *testing.T) {
 	}
 }
 
+func TestDoHConstructionErrorClosesHTTP3Resources(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	qt := &quic.Transport{Conn: conn}
+	h3 := &http3.Transport{}
+	var calls []int
+	track := func(i int, closer io.Closer) io.Closer {
+		return testCloser(func() error {
+			calls = append(calls, i)
+			return closer.Close()
+		})
+	}
+	group := &closeGroup{closers: []io.Closer{track(1, h3), track(2, qt), track(3, conn)}}
+	u, err := newDoHUpstream("https://%invalid", h3, group, nil, nil)
+	if err == nil || u != nil {
+		t.Fatalf("newDoHUpstream = %v, %v; want error", u, err)
+	}
+	_, err = conn.WriteTo([]byte{0}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53})
+	if !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("socket write error = %v, want net.ErrClosed", err)
+	}
+	if err := group.Close(); err != nil {
+		t.Fatalf("repeated cleanup: %v", err)
+	}
+	if len(calls) != 3 || calls[0] != 1 || calls[1] != 2 || calls[2] != 3 {
+		t.Fatalf("close calls = %v", calls)
+	}
+}
+
 func TestQUICExchangesAndClose(t *testing.T) {
 	cert, err := utils.GenerateCertificate("localhost")
 	if err != nil {
