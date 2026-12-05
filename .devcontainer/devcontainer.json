@@ -1,0 +1,14 @@
+{
+    "name": "Go Sandbox",
+    "image": "mcr.microsoft.com/devcontainers/go:1-trixie",
+    "workspaceFolder": "/workspace",
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
+    "remoteUser": "vscode",
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "golang.go"
+            ]
+        }
+    }
+}
