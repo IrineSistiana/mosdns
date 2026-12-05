@@ -84,6 +84,14 @@ go run . config gen config.yaml                  # emit template config
 python3 release.py                               # cross-platform release build
 ```
 
+## Scratch Space (`tmp/`)
+
+`tmp/` is a git-ignored scratch area for throwaway test/bench files you write and run while working.
+
+- Before writing anything, create a sub directory with a meaningful name describing the task (e.g. `tmp/cache-evict-bench/`), and put all your files there.
+- Do not add `tmp/` files to git, and do not reference them from tracked code.
+- No need to track or clean up the sub directory when the task is finished — leftovers are fine.
+
 ## Legacy Gotchas & Conventions
 
 - **Two registration systems.** `coremain.RegNewPluginFunc` = named plugin usable in `plugins:` list. `sequence.MustReg(Exec|Match)QuickSetup` = anonymous inline object only. Inline-only today: `black_hole`, `debug_print`, `drop_resp`, `forward_edns0opt`, `ipset`, `metrics_collector`, `nftset`, `query_summary`, `ttl`, all `matcher/*`, `mark`, `dual_selector`.
