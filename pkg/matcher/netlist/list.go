@@ -22,7 +22,8 @@ package netlist
 import (
 	"fmt"
 	"net/netip"
-	"sort"
+
+	"go4.org/netipx"
 )
 
 // List is a list of netip.Prefix. It stores all netip.Prefix in one single slice
@@ -72,47 +73,50 @@ func (list *List) Append(newNet ...netip.Prefix) {
 	list.sorted = false
 }
 
-// Sort sorts the list, this must be called after
-// list being modified and before calling List.Contains().
+// Sort sorts and compacts the list. It must be called after the list is
+// modified and before calling List.Contains().
+//
+// The list is reduced to the minimal, sorted set of prefixes that covers the
+// same addresses: overlapping prefixes are subsumed and adjacent prefixes are
+// merged. For example, 10.0.0.0/24 and 10.0.1.0/24 are merged into 10.0.0.0/23.
+// Sorting an already sorted list is a no-op.
 func (list *List) Sort() {
 	if list.sorted {
 		return
 	}
 
-	sort.Sort(list)
-	out := make([]netip.Prefix, 0)
-	for i, n := range list.e {
-		if i == 0 {
-			out = append(out, n)
-		} else {
-			lv := &out[len(out)-1]
-			switch {
-			case n.Addr() == lv.Addr():
-				if n.Bits() < lv.Bits() {
-					*lv = n
-				}
-			case !lv.Contains(n.Addr()):
-				out = append(out, n)
-			}
-		}
-
+	builder := new(netipx.IPSetBuilder)
+	for _, p := range list.e {
+		builder.AddPrefix(p)
 	}
-
-	list.e = out
+	set, err := builder.IPSet()
+	if err != nil {
+		// Append rejects invalid prefixes, so list.e only holds valid ones.
+		panic(fmt.Sprintf("netlist: invalid prefix in list: %v", err))
+	}
+	list.e = set.Prefixes()
 	list.sorted = true
 }
 
-// Len implements sort Interface.
+// Len returns the number of prefixes in the list. After Sort, it is the number
+// of prefixes in the merged set, which may be smaller than the number of
+// appended prefixes.
 func (list *List) Len() int {
 	return len(list.e)
 }
 
-// Less implements sort Interface.
+// Less reports whether the prefix at index i sorts before the one at index j.
+//
+// Sort no longer uses Less/Swap (it delegates compaction to netipx), and Less
+// only orders by address, so it does not describe the order of a sorted list.
+// The method is kept for API compatibility only.
 func (list *List) Less(i, j int) bool {
 	return list.e[i].Addr().Less(list.e[j].Addr())
 }
 
-// Swap implements sort Interface.
+// Swap swaps the prefixes at index i and j.
+//
+// Sort no longer uses Less/Swap. The method is kept for API compatibility only.
 func (list *List) Swap(i, j int) {
 	list.e[i], list.e[j] = list.e[j], list.e[i]
 }

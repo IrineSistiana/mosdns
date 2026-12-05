@@ -43,8 +43,20 @@ func TestIPNetList_Sort_And_Merge(t *testing.T) {
 	}
 	ipNetList.Sort()
 
-	if ipNetList.Len() != 3 {
-		t.Fatalf("unexpected length %d", ipNetList.Len())
+	// 192.168.0.0/16 and 192.169.0.0/16 are adjacent and aligned, so they merge
+	// into 192.168.0.0/15. 104.16.0.0/12 is disjoint from them.
+	if ipNetList.Len() != 2 {
+		t.Fatalf("unexpected length %d, prefixes %v", ipNetList.Len(), ipNetList.e)
+	}
+	wantPrefixes := []netip.Prefix{
+		netip.MustParsePrefix("104.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/15"),
+	}
+	for i, want := range wantPrefixes {
+		got := ipNetList.e[i]
+		if !got.Addr().Is4In6() || got.Addr().Unmap() != want.Addr() || got.Bits() != want.Bits()+96 {
+			t.Errorf("prefix #%d = %v, want %v", i, got, want)
+		}
 	}
 
 	tests := []struct {

@@ -23,6 +23,8 @@ import (
 	"bytes"
 	"net/netip"
 	"testing"
+
+	"go4.org/netipx"
 )
 
 // TestList_Append_DoesNotModifyInput guards against Append rewriting the
@@ -181,15 +183,47 @@ func TestList_Sort_MergeSemantics(t *testing.T) {
 		},
 		{
 			name: "disjoint kept",
-			in:   []string{"10.0.0.0/8", "11.0.0.0/8"},
-			want: []string{"10.0.0.0/8", "11.0.0.0/8"},
+			in:   []string{"10.0.0.0/8", "12.0.0.0/8"},
+			want: []string{"10.0.0.0/8", "12.0.0.0/8"},
 		},
 		{
-			// Prefixes are only merged when one contains the other's network
-			// address. Adjacent or overlapping siblings are not merged.
-			name: "overlapping siblings not merged",
+			// Adjacent aligned prefixes cover a contiguous range, so they are
+			// merged into their common parent.
+			name: "adjacent aligned prefixes merge",
+			in:   []string{"10.0.0.0/8", "11.0.0.0/8"},
+			want: []string{"10.0.0.0/7"},
+		},
+		{
+			name: "adjacent siblings merge into parent",
 			in:   []string{"10.0.0.0/24", "10.0.1.0/24"},
-			want: []string{"10.0.0.0/24", "10.0.1.0/24"},
+			want: []string{"10.0.0.0/23"},
+		},
+		{
+			name: "overlapping siblings merge",
+			in:   []string{"10.0.0.0/23", "10.0.1.0/24"},
+			want: []string{"10.0.0.0/23"},
+		},
+		{
+			// A run of addresses that is not prefix aligned is covered by the
+			// minimal set of prefixes.
+			name: "unaligned range splits into prefixes",
+			in:   []string{"10.0.0.0/24", "10.0.1.0/24", "10.0.2.0/24"},
+			want: []string{"10.0.0.0/23", "10.0.2.0/24"},
+		},
+		{
+			name: "full ipv4 space collapses",
+			in:   []string{"0.0.0.0/1", "128.0.0.0/1"},
+			want: []string{"0.0.0.0/0"},
+		},
+		{
+			name: "ipv6 adjacent merge",
+			in:   []string{"2001:db8::/33", "2001:db8:8000::/33"},
+			want: []string{"2001:db8::/32"},
+		},
+		{
+			name: "ipv4 and ipv6 stay separate",
+			in:   []string{"10.0.0.0/8", "2001:db8::/32"},
+			want: []string{"10.0.0.0/8", "2001:db8::/32"},
 		},
 	}
 
@@ -200,16 +234,61 @@ func TestList_Sort_MergeSemantics(t *testing.T) {
 				l.Append(netip.MustParsePrefix(s))
 			}
 			l.Sort()
+
 			if l.Len() != len(tt.want) {
-				t.Fatalf("Len() = %d, want %d (%v)", l.Len(), len(tt.want), l.e)
+				t.Fatalf("Len() = %d, want %d (got %v)", l.Len(), len(tt.want), l.e)
 			}
-			for _, s := range tt.want {
+			// The merged prefixes are sorted and must be exactly the expected
+			// minimal set, compared in 4-in-6 normalized form.
+			for i, s := range tt.want {
 				want := netip.MustParsePrefix(s)
-				if !l.Contains(want.Addr()) {
-					t.Errorf("missing prefix %s in %v", s, l.e)
+				if want.Addr().Is4() {
+					want = netip.PrefixFrom(to6(want.Addr()), want.Bits()+96)
+				}
+				if l.e[i] != want {
+					t.Errorf("prefix #%d = %v, want %v (got %v)", i, l.e[i], want, l.e)
 				}
 			}
 		})
+	}
+}
+
+// TestList_Sort_PreservesMembership checks that compaction never changes which
+// addresses are contained in the list.
+func TestList_Sort_PreservesMembership(t *testing.T) {
+	var prefixes []netip.Prefix
+	for _, s := range []string{
+		"10.0.0.0/24", "10.0.1.0/24", "10.0.2.0/24", "10.0.4.0/23",
+		"10.0.8.0/22", "10.1.0.0/16", "192.168.1.0/24", "192.168.2.0/24",
+		"2001:db8::/33", "2001:db8:8000::/33", "2001:db8:1::/48",
+	} {
+		prefixes = append(prefixes, netip.MustParsePrefix(s))
+	}
+
+	l := NewList()
+	l.Append(prefixes...)
+	l.Sort()
+
+	for _, p := range prefixes {
+		// The network address and the last address of every original prefix
+		// must still be matched.
+		for _, addr := range []netip.Addr{p.Addr(), netipx.PrefixLastIP(p)} {
+			if !l.Contains(addr) {
+				t.Errorf("Contains(%s) = false after Sort, prefix %s lost", addr, p)
+			}
+		}
+	}
+
+	// Spot check addresses that were never covered.
+	for _, s := range []string{"10.0.3.0", "10.0.16.0", "192.168.0.1", "2001:db9::"} {
+		if l.Contains(netip.MustParseAddr(s)) {
+			t.Errorf("Contains(%s) = true, address was never added", s)
+		}
+	}
+
+	// The compacted set must not be larger than the input.
+	if l.Len() > len(prefixes) {
+		t.Errorf("Len() = %d, want <= %d", l.Len(), len(prefixes))
 	}
 }
 
