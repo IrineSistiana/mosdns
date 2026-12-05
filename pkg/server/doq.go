@@ -37,6 +37,13 @@ const (
 	quicFirstReadTimeout   = time.Second * 2
 )
 
+// DoQ application error codes. RFC 9250 4.3.
+const (
+	// doqProtocolError is used to abort a connection that violated the DoQ
+	// protocol, e.g. a query with a non-zero DNS message ID (RFC 9250 4.3.3).
+	doqProtocolError = quic.ApplicationErrorCode(0x2)
+)
+
 type DoQServerOpts struct {
 	Logger      *zap.Logger
 	IdleTimeout time.Duration
@@ -103,6 +110,19 @@ func ServeDoQ(l *quic.Listener, h Handler, opts DoQServerOpts) error {
 					if err != nil {
 						return
 					}
+
+					// RFC 9250 4.2.1:
+					//   When sending queries over a QUIC connection, the DNS Message ID
+					//   MUST be set to 0.
+					// A non-zero ID is a protocol error, and RFC 9250 4.3.3 says it is
+					// a fatal error that should abort the connection.
+					if req.Id != 0 {
+						logger.Warn("closing connection: query has a non-zero dns message id",
+							zap.Stringer("client", c.RemoteAddr()), zap.Uint16("msg_id", req.Id))
+						c.CloseWithError(doqProtocolError, "non-zero dns message id")
+						return
+					}
+
 					queryMeta := QueryMeta{
 						ClientAddr: clientAddr,
 						ServerName: c.ConnectionState().TLS.ServerName,
@@ -112,6 +132,9 @@ func ServeDoQ(l *quic.Listener, h Handler, opts DoQServerOpts) error {
 					if resp == nil {
 						return
 					}
+					// The response is sent over QUIC, so its message ID must be 0 as
+					// well. Clients match responses to queries by stream, not by ID.
+					resp.Id = 0
 					if _, err := dnsutils.WriteMsgToTCP(stream, resp); err != nil {
 						logger.Warn("failed to write response", zap.Stringer("client", c.RemoteAddr()), zap.Error(err))
 					}
