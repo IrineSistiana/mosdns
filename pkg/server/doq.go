@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/IrineSistiana/mosdns/v5/pkg/dnsutils"
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/quic-go/quic-go"
 	"go.uber.org/zap"
 )
@@ -109,11 +108,11 @@ func ServeDoQ(l *quic.Listener, h Handler, opts DoQServerOpts) error {
 						ServerName: c.ConnectionState().TLS.ServerName,
 					}
 
-					resp := h.Handle(connCtx, req, queryMeta, pool.PackTCPBuffer)
+					resp := h.Handle(connCtx, req, queryMeta)
 					if resp == nil {
 						return
 					}
-					if _, err := stream.Write(*resp); err != nil {
+					if _, err := dnsutils.WriteMsgToTCP(stream, resp); err != nil {
 						logger.Warn("failed to write response", zap.Stringer("client", c.RemoteAddr()), zap.Error(err))
 					}
 				}()

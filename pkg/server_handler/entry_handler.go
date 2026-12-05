@@ -80,10 +80,10 @@ func NewEntryHandler(opts EntryHandlerOpts) *EntryHandler {
 	return &EntryHandler{opts: opts}
 }
 
-// ServeDNS implements server.Handler.
+// Handle implements server.Handler.
 // If entry returns an error, a SERVFAIL response will be returned.
 // If entry returns without a response, a REFUSED response will be returned.
-func (h *EntryHandler) Handle(ctx context.Context, q *dns.Msg, serverMeta server.QueryMeta, packMsgPayload func(m *dns.Msg) (*[]byte, error)) *[]byte {
+func (h *EntryHandler) Handle(ctx context.Context, q *dns.Msg, serverMeta server.QueryMeta) *dns.Msg {
 	// basic query check.
 	if q.Response || len(q.Question) != 1 || len(q.Answer)+len(q.Ns) > 0 || len(q.Extra) > 1 {
 		return nil
@@ -126,12 +126,7 @@ func (h *EntryHandler) Handle(ctx context.Context, q *dns.Msg, serverMeta server
 		resp.Truncate(udpSize)
 	}
 
-	payload, err := packMsgPayload(resp)
-	if err != nil {
-		h.opts.Logger.Error("internal err: failed to pack resp msg", qCtx.InfoField(), zap.Error(err))
-		return nil
-	}
-	return payload
+	return resp
 }
 
 // opt can be nil.
@@ -144,11 +139,4 @@ func getValidUDPSize(opt *dns.OPT) int {
 		s = dns.MinMsgSize
 	}
 	return int(s)
-}
-
-func newOpt() *dns.OPT {
-	opt := new(dns.OPT)
-	opt.Hdr.Name = "."
-	opt.Hdr.Rrtype = dns.TypeOPT
-	return opt
 }

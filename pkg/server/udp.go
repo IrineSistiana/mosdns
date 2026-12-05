@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/miekg/dns"
 	"go.uber.org/zap"
 )
@@ -45,8 +44,7 @@ func ServeUDP(c *net.UDPConn, h Handler, opts UDPServerOpts) error {
 	listenerCtx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(errListenerCtxCanceled)
 
-	rb := pool.GetBuf(dns.MaxMsgSize)
-	defer pool.ReleaseBuf(rb)
+	rb := make([]byte, dns.MaxMsgSize)
 
 	oobReader, oobWriter, err := initOobHandler(c)
 	if err != nil {
@@ -54,13 +52,11 @@ func ServeUDP(c *net.UDPConn, h Handler, opts UDPServerOpts) error {
 	}
 	var ob []byte
 	if oobReader != nil {
-		obp := pool.GetBuf(1024)
-		defer pool.ReleaseBuf(obp)
-		ob = *obp
+		ob = make([]byte, 1024)
 	}
 
 	for {
-		n, oobn, _, remoteAddr, err := c.ReadMsgUDPAddrPort(*rb, ob)
+		n, oobn, _, remoteAddr, err := c.ReadMsgUDPAddrPort(rb, ob)
 		if err != nil {
 			if n == 0 {
 				// Err with zero read. Most likely because c was closed.
@@ -72,8 +68,8 @@ func ServeUDP(c *net.UDPConn, h Handler, opts UDPServerOpts) error {
 		}
 
 		q := new(dns.Msg)
-		if err := q.Unpack((*rb)[:n]); err != nil {
-			logger.Warn("invalid msg", zap.Error(err), zap.Binary("msg", (*rb)[:n]), zap.Stringer("from", remoteAddr))
+		if err := q.Unpack(rb[:n]); err != nil {
+			logger.Warn("invalid msg", zap.Error(err), zap.Binary("msg", rb[:n]), zap.Stringer("from", remoteAddr))
 			continue
 		}
 
@@ -88,17 +84,21 @@ func ServeUDP(c *net.UDPConn, h Handler, opts UDPServerOpts) error {
 
 		// handle query
 		go func() {
-			payload := h.Handle(listenerCtx, q, QueryMeta{ClientAddr: remoteAddr.Addr(), FromUDP: true}, pool.PackBuffer)
-			if payload == nil {
+			resp := h.Handle(listenerCtx, q, QueryMeta{ClientAddr: remoteAddr.Addr(), FromUDP: true})
+			if resp == nil {
 				return
 			}
-			defer pool.ReleaseBuf(payload)
+			payload, err := resp.Pack()
+			if err != nil {
+				logger.Warn("failed to pack response", zap.Stringer("client", remoteAddr), zap.Error(err))
+				return
+			}
 
 			var oob []byte
 			if oobWriter != nil && dstIpFromCm != nil {
 				oob = oobWriter(dstIpFromCm)
 			}
-			if _, _, err := c.WriteMsgUDPAddrPort(*payload, oob, remoteAddr); err != nil {
+			if _, _, err := c.WriteMsgUDPAddrPort(payload, oob, remoteAddr); err != nil {
 				logger.Warn("failed to write response", zap.Stringer("client", remoteAddr), zap.Error(err))
 			}
 		}()

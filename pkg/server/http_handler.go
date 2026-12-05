@@ -28,7 +28,6 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/IrineSistiana/mosdns/v5/pkg/pool"
 	"github.com/miekg/dns"
 	"go.uber.org/zap"
 )
@@ -103,14 +102,19 @@ func (h *HttpHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if tlsStat := req.TLS; tlsStat != nil {
 		queryMeta.ServerName = tlsStat.ServerName
 	}
-	resp := h.dnsHandler.Handle(req.Context(), q, queryMeta, pool.PackBuffer)
+	resp := h.dnsHandler.Handle(req.Context(), q, queryMeta)
 	if resp == nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	defer pool.ReleaseBuf(resp)
+	payload, err := resp.Pack()
+	if err != nil {
+		h.warnErr(req, "failed to pack response", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/dns-message")
-	if _, err := w.Write(*resp); err != nil {
+	if _, err := w.Write(payload); err != nil {
 		h.warnErr(req, "failed to write response", err)
 		return
 	}
@@ -125,10 +129,9 @@ func readClientAddrFromXFF(s string) (netip.Addr, error) {
 
 var errInvalidMediaType = errors.New("missing or invalid media type header")
 
-var bufPool = pool.NewBytesBufPool(512)
-
 func ReadMsgFromReq(req *http.Request) (*dns.Msg, error) {
 	var b []byte
+	var err error
 
 	switch req.Method {
 	case http.MethodGet:
@@ -146,7 +149,6 @@ func ReadMsgFromReq(req *http.Request) (*dns.Msg, error) {
 			return nil, fmt.Errorf("msg length %d is too big", msgSize)
 		}
 
-		var err error
 		b, err = base64.RawURLEncoding.DecodeString(s)
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode base64 query: %w", err)
@@ -158,13 +160,10 @@ func ReadMsgFromReq(req *http.Request) (*dns.Msg, error) {
 			return nil, errInvalidMediaType
 		}
 
-		buf := bufPool.Get()
-		defer bufPool.Release(buf)
-		_, err := buf.ReadFrom(io.LimitReader(req.Body, dns.MaxMsgSize))
+		b, err = io.ReadAll(io.LimitReader(req.Body, dns.MaxMsgSize))
 		if err != nil {
 			return nil, fmt.Errorf("failed to read request body: %w", err)
 		}
-		b = buf.Bytes()
 	default:
 		return nil, fmt.Errorf("unsupported method: %s", req.Method)
 	}

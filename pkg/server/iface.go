@@ -16,7 +16,7 @@ import (
 // doh: send a 500 response.
 // doq: close the stream immediately.
 type Handler interface {
-	Handle(ctx context.Context, q *dns.Msg, meta QueryMeta, packMsgPayload func(m *dns.Msg) (*[]byte, error)) (respPayload *[]byte)
+	Handle(ctx context.Context, q *dns.Msg, meta QueryMeta) (resp *dns.Msg)
 }
 
 type QueryMeta struct {
