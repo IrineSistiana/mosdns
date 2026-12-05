@@ -103,7 +103,7 @@ func StartServer(bp *coremain.BP, args *Args) (*QuicServer, error) {
 		MaxIncomingUniStreams: -1,
 	}
 
-	srk, _, err := utils.InitQUICSrkFromIfaceMac()
+	srk, _, err := utils.InitQUICSrk()
 	if err != nil {
 		logger.Warn("failed to init quic stateless reset key, it will be disabled", zap.Error(err))
 	}

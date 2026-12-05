@@ -496,7 +496,7 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 			return nil, fmt.Errorf("failed to init udp addr bootstrap, %w", err)
 		}
 
-		srk, _, err := utils.InitQUICSrkFromIfaceMac()
+		srk, _, err := utils.InitQUICSrk()
 		if err != nil {
 			opt.Logger.Warn("failed to init quic stateless reset key, it will be disabled", zap.Error(err))
 		}
