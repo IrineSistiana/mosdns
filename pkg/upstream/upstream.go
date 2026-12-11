@@ -48,6 +48,7 @@ import (
 
 const (
 	tlsHandshakeTimeout = time.Second * 3
+	defaultUDPPort      = 53
 
 	// Maximum number of concurrent queries in one pipeline connection.
 	// See RFC 7766 7. Response Reordering.
@@ -137,7 +138,9 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 	}
 
 	// parse protocol and server addr
-	if !strings.Contains(addr, "://") {
+	if ip, err := netip.ParseAddr(addr); err == nil && ip.Is6() {
+		addr = (&url.URL{Scheme: "udp", Host: joinPort(addr, defaultUDPPort)}).String()
+	} else if !strings.Contains(addr, "://") {
 		addr = "udp://" + addr
 	}
 	addrURL, err := url.Parse(addr)
@@ -273,9 +276,8 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 
 	switch addrURL.Scheme {
 	case "", "udp":
-		const defaultPort = 53
 		const maxConcurrentQueryPreConn = 4096 // Protocol limit is 65535.
-		host, port, err := parseDialAddr(addrUrlHost, opt.DialAddr, defaultPort)
+		host, port, err := parseDialAddr(addrUrlHost, opt.DialAddr, defaultUDPPort)
 		if err != nil {
 			return nil, err
 		}
