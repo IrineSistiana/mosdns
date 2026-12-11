@@ -94,6 +94,21 @@ func newDoTTestServer(t testing.TB, handler dns.Handler) (addr string, shutdownF
 
 type newTestServerFunc func(t testing.TB, handler dns.Handler) (addr string, shutdownFunc func())
 
+func TestNewUpstreamBareIPv6(t *testing.T) {
+	for _, addr := range []string{"2620:fe::fe", "2620:fe::9", "fe80::abcd%eth0"} {
+		t.Run(addr, func(t *testing.T) {
+			u, err := NewUpstream(addr, Opt{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer u.Close()
+			if _, ok := u.(*udpWithFallback); !ok {
+				t.Fatalf("upstream type = %T, want UDP", u)
+			}
+		})
+	}
+}
+
 var m = map[string]newTestServerFunc{
 	"udp": newUDPTestServer,
 	"tcp": newTCPTestServer,
