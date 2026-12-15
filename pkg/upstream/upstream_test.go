@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,6 +147,89 @@ func Test_fastUpstream(t *testing.T) {
 			}
 		}
 
+	}
+}
+
+type trackingListener struct {
+	net.Listener
+	active atomic.Int32
+}
+
+func (l *trackingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.active.Add(1)
+	return &trackingConn{Conn: c, active: &l.active}, nil
+}
+
+type trackingConn struct {
+	net.Conn
+	active *atomic.Int32
+	once   sync.Once
+}
+
+func (c *trackingConn) Close() error {
+	c.once.Do(func() {
+		c.active.Add(-1)
+	})
+	return c.Conn.Close()
+}
+
+func TestDoTIdleTimeout(t *testing.T) {
+	serverName := "test"
+	cert, err := utils.GenerateCertificate(serverName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsConfig := new(tls.Config)
+	tlsConfig.Certificates = []tls.Certificate{cert}
+	tlsListener, err := tls.Listen("tcp", "127.0.0.1:0", tlsConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracked := &trackingListener{Listener: tlsListener}
+	doTServer := dns.Server{
+		Net:           "tcp-tls",
+		Listener:      tracked,
+		TLSConfig:     tlsConfig,
+		Handler:       &vServer{},
+		MaxTCPQueries: -1,
+	}
+	go doTServer.ActivateAndServe()
+	defer func() { _ = doTServer.Shutdown() }()
+
+	u, err := NewUpstream(
+		"tls://"+tlsListener.Addr().String(),
+		Opt{
+			IdleTimeout: 100 * time.Millisecond,
+			TLSConfig:   &tls.Config{InsecureSkipVerify: true},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = u.Close() }()
+
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	queryPayload, err := q.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := u.ExchangeContext(ctx, queryPayload); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for tracked.active.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if active := tracked.active.Load(); active != 0 {
+		t.Fatalf("expected idle connection to close, %d still active", active)
 	}
 }
 

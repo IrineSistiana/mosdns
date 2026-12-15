@@ -398,7 +398,7 @@ func NewUpstream(addr string, opt Opt) (_ Upstream, err error) {
 				Logger:                         opt.Logger,
 			}), nil
 		}
-		return transport.NewReuseConnTransport(transport.ReuseConnOpts{DialContext: dialNetConn}), nil
+		return transport.NewReuseConnTransport(transport.ReuseConnOpts{DialContext: dialNetConn, IdleTimeout: opt.IdleTimeout}), nil
 	case "https":
 		const defaultPort = 443
 
