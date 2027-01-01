@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -196,8 +197,22 @@ func (sp *Bootstrap) resolve(ctx context.Context, qt uint16) (netip.Addr, uint32
 	}()
 
 	go func() {
-		m, _, err := dnsutils.ReadMsgFromUDP(c, edns0UdpSize)
-		readResC <- res{resp: m, err: err}
+		for {
+			m, _, err := dnsutils.ReadMsgFromUDP(c, edns0UdpSize)
+			if err != nil {
+				readResC <- res{err: err}
+				return
+			}
+			if m.Id != q.Id || !m.Response || m.Opcode != q.Opcode || len(m.Question) != 1 {
+				continue
+			}
+			question := m.Question[0]
+			if question.Qtype != qt || question.Qclass != dns.ClassINET || !strings.EqualFold(question.Name, sp.fqdn) {
+				continue
+			}
+			readResC <- res{resp: m}
+			return
+		}
 	}()
 
 	select {
