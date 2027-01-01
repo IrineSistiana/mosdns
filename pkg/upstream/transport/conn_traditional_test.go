@@ -248,3 +248,75 @@ func Test_dnsConn_exchange_race(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// immediateUDPNetConn echoes each written query as a UDP response while Write
+// is still in progress, before exchange can wait on the response channel.
+type immediateUDPNetConn struct {
+	respCh      chan []byte
+	readStarted chan struct{}
+	closed      chan struct{}
+	closeOnce   sync.Once
+}
+
+func newImmediateUDPNetConn() *immediateUDPNetConn {
+	return &immediateUDPNetConn{
+		respCh:      make(chan []byte, 1),
+		readStarted: make(chan struct{}, 1),
+		closed:      make(chan struct{}),
+	}
+}
+
+func (c *immediateUDPNetConn) Read(p []byte) (int, error) {
+	select {
+	case c.readStarted <- struct{}{}:
+	default:
+	}
+	select {
+	case resp := <-c.respCh:
+		return copy(p, resp), nil
+	case <-c.closed:
+		return 0, net.ErrClosed
+	}
+}
+
+func (c *immediateUDPNetConn) Write(p []byte) (int, error) {
+	c.respCh <- append([]byte(nil), p...)
+	// Wait for readLoop to consume the response and block in Read again.
+	<-c.readStarted
+	return len(p), nil
+}
+
+func (c *immediateUDPNetConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return nil
+}
+
+func (c *immediateUDPNetConn) SetDeadline(time.Time) error      { return nil }
+func (c *immediateUDPNetConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *immediateUDPNetConn) SetWriteDeadline(time.Time) error { return nil }
+
+func Test_dnsConn_exchange_udpImmediateResponse(t *testing.T) {
+	r := require.New(t)
+	c := newImmediateUDPNetConn()
+	dc := NewDnsConn(TraditionalDnsConnOpts{IdleTimeout: time.Second}, c)
+	defer dc.Close()
+
+	// Wait until readLoop is blocked in Read.
+	<-c.readStarted
+
+	q := new(dns.Msg)
+	q.SetQuestion("test.", dns.TypeA)
+	queryPayload, err := q.Pack()
+	r.NoError(err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	rec, closed := dc.ReserveNewQuery()
+	r.False(closed)
+	r.NotNil(rec)
+	resp, err := rec.ExchangeReserved(ctx, queryPayload)
+	r.NoError(err)
+	r.NotNil(resp)
+	r.True(bytes.Equal(queryPayload, *resp))
+}
