@@ -20,6 +20,7 @@
 package dnsutils
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -69,14 +70,29 @@ func ReadRawMsgFromTCP(c io.Reader) (*[]byte, error) {
 // with a two byte length field).
 // n represents how many bytes are read from c.
 func ReadMsgFromTCP(c io.Reader) (*dns.Msg, int, error) {
-	b, err := ReadRawMsgFromTCP(c)
-	if err != nil {
+	var h [2]byte
+	if _, err := io.ReadFull(c, h[:]); err != nil {
 		return nil, 0, err
 	}
-	defer pool.ReleaseBuf(b)
 
-	m, err := unpackMsgWithDetailedErr(*b)
-	return m, len(*b) + 2, err
+	length := binary.BigEndian.Uint16(h[:])
+	if length <= DnsHeaderLen {
+		return nil, 0, ErrPayloadTooSmall
+	}
+
+	// Read the body incrementally. Allocating the full announced length up
+	// front lets a peer that sends only the length field hold a large buffer.
+	var body bytes.Buffer
+	n, err := io.CopyN(&body, c, int64(length))
+	if err != nil {
+		if err == io.EOF && n > 0 {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, 0, err
+	}
+
+	m, err := unpackMsgWithDetailedErr(body.Bytes())
+	return m, int(length) + 2, err
 }
 
 // WriteMsgToTCP packs and writes m to c in RFC 1035 format.
