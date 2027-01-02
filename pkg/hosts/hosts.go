@@ -26,6 +26,7 @@ import (
 	"github.com/IrineSistiana/mosdns/v5/pkg/matcher/domain"
 	"github.com/miekg/dns"
 	"net/netip"
+	"regexp"
 	"strings"
 )
 
@@ -116,6 +117,13 @@ func ParseIPs(s string) (string, *IPs, error) {
 	}
 
 	pattern := f[0]
+	if strings.HasPrefix(pattern, "*.") {
+		suffix := domain.NormalizeDomain(pattern[2:])
+		if len(suffix) == 0 {
+			return "", nil, fmt.Errorf("invalid wildcard pattern %s", pattern)
+		}
+		pattern = `regexp:^.+\.` + regexp.QuoteMeta(suffix) + `$`
+	}
 	v := new(IPs)
 	for _, ipStr := range f[1:] {
 		ip, err := netip.ParseAddr(ipStr)
