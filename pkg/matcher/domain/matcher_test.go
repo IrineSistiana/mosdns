@@ -198,3 +198,27 @@ func Test_RegexMatcher(t *testing.T) {
 	expr = "*"
 	add(expr, nil, true)
 }
+
+func TestIDNMatcher(t *testing.T) {
+	const unicode = "饭太硬.top"
+	const ascii = "xn--sss604efuw.top"
+
+	sub := NewSubDomainMatcher[int]()
+	if err := sub.Add(unicode, 1); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := sub.Match(ascii + "."); !ok || v != 1 {
+		t.Fatalf("SubDomainMatcher.Match(%q) = %v, %v, want 1, true", ascii, v, ok)
+	}
+	if v, ok := sub.Match("sub." + ascii); !ok || v != 1 {
+		t.Fatalf("SubDomainMatcher.Match(sub.%s) = %v, %v, want 1, true", ascii, v, ok)
+	}
+
+	full := NewFullMatcher[int]()
+	if err := full.Add(unicode, 2); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := full.Match(ascii); !ok || v != 2 {
+		t.Fatalf("FullMatcher.Match(%q) = %v, %v, want 2, true", ascii, v, ok)
+	}
+}

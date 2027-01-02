@@ -21,6 +21,8 @@ package domain
 
 import (
 	"strings"
+
+	"golang.org/x/net/idna"
 )
 
 type ReverseDomainScanner struct {
@@ -57,9 +59,26 @@ func (s *ReverseDomainScanner) NextLabel() (label string) {
 
 // NormalizeDomain normalize domain string s.
 // It removes the suffix "." and make sure the domain is in lower case.
+// Unicode domain names are converted to punycode.
 // e.g. a fqdn "GOOGLE.com." will become "google.com"
 func NormalizeDomain(s string) string {
-	return strings.ToLower(TrimDot(s))
+	s = strings.ToLower(TrimDot(s))
+	if isASCII(s) {
+		return s
+	}
+	if ascii, err := idna.Lookup.ToASCII(s); err == nil {
+		return ascii
+	}
+	return s
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // TrimDot trims suffix '.'
