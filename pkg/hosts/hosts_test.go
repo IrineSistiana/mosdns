@@ -34,6 +34,7 @@ dns.google 8.8.8.8 8.8.4.4 2001:4860:4860::8844 2001:4860:4860::8888
 regexp:^123456789 192.168.1.1
 test.com 1.2.3.4 # will be replaced
 test.com 2.3.4.5 
+*.wild.example.com 192.0.2.10
 # nxdomain.com 1.2.3.4
 `
 
@@ -64,6 +65,10 @@ func Test_hostsContainer_Match(t *testing.T) {
 		{"not matched regexp A", args{name: "0123456789.test.", typ: dns.TypeA}, false, nil},
 		{"test replacement", args{name: "test.com.", typ: dns.TypeA}, true, []string{"2.3.4.5"}},
 		{"test matched domain with mismatched type", args{name: "test.com.", typ: dns.TypeAAAA}, true, nil},
+		{"matched wildcard A", args{name: "a.wild.example.com.", typ: dns.TypeA}, true, []string{"192.0.2.10"}},
+		{"matched nested wildcard A", args{name: "a.b.wild.example.com.", typ: dns.TypeA}, true, []string{"192.0.2.10"}},
+		{"not matched wildcard apex", args{name: "wild.example.com.", typ: dns.TypeA}, false, nil},
+		{"not matched wildcard suffix", args{name: "notwild.example.com.", typ: dns.TypeA}, false, nil},
 	}
 	for _, tt := range tests {
 		q := new(dns.Msg)
