@@ -104,6 +104,7 @@ func TestIPNetList_New_And_Contains(t *testing.T) {
 		{"", netip.MustParseAddr("3.0.0.0"), true},
 		{"", netip.MustParseAddr("2000:0000::"), true},
 		{"", netip.MustParseAddr("2000:0000::1"), true},
+		{"", netip.MustParseAddr("2000:0000::1%eth0"), true},
 		{"", netip.MustParseAddr("2000:0000:1::"), true},
 		{"", netip.MustParseAddr("2000:0001::"), false},
 		{"", netip.MustParseAddr("2000:2000::1"), true},

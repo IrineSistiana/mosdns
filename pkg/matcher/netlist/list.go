@@ -123,7 +123,7 @@ func (list *List) Contains(addr netip.Addr) bool {
 		return false
 	}
 
-	addr = to6(addr)
+	addr = to6(addr.WithZone(""))
 
 	i, j := 0, len(list.e)
 	for i < j {
